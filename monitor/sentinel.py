@@ -548,8 +548,13 @@ class InstanceSentinel:
         try:
             if self.conn is not None and hasattr(self.conn, 'rollback'):
                 self.conn.rollback()
-        except Exception:
-            pass
+                if self.db_type == 'oracle':
+                    from contextlib import closing
+                    with closing(self.conn.cursor()) as cur:
+                        cur.execute('SET TRANSACTION READ ONLY')
+        except Exception as exc:
+            logger.warning('哨兵事务重置失败，连接已废弃 (%s)', type(exc).__name__)
+            self._close_conn()
 
     def _cursor(self):
         return self.conn.cursor()
@@ -693,6 +698,8 @@ class InstanceSentinel:
                 from monitor.timeseries import get_timeseries_storage
                 get_timeseries_storage().write_metric(self.config.id, 'ash_empty_snapshot', 0)
             return
+        from monitor.collection_privacy import minimize_observation
+        rows = minimize_observation(rows)
         gap = int(self.ash_interval_eff)
         for r in rows:
             r['sample_gap_sec'] = gap

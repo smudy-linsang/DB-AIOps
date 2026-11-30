@@ -29,19 +29,11 @@ TDSQL 检查器（2026-07 基于真实环境验证全面重写）
 """
 
 import re
-import time
 
 import pymysql
 
 from monitor import degrade
 from monitor.checkers.base import BaseDBChecker
-
-# ── 连接参数 ──────────────────────────────────────────────
-# 互联网链路 SYN 丢包率较高, 重试要足够多, 否则会产生 DOWN 误报
-CONNECT_RETRIES = 5
-CONNECT_TIMEOUT_SEC = 15
-READ_TIMEOUT_SEC = 30
-RETRY_BACKOFF_SEC = 2
 
 # 节点描述解析: "10.206.0.4:4002@100@0[@0]" → (ip, port, 其余)
 # groupshard 下需要按 set 求和的累计计数器 / 瞬时量
@@ -91,29 +83,6 @@ class TDSQLChecker(BaseDBChecker):
     # ==================================================
     # 连接管理
     # ==================================================
-    def get_connection(self, config):
-        """带重试的 proxy 网关连接 (互联网链路偶发 TCP 超时)"""
-        last_err = None
-        for attempt in range(CONNECT_RETRIES):
-            try:
-                return pymysql.connect(
-                    host=config.host,
-                    port=config.port,
-                    user=config.username,
-                    password=config.get_password(),
-                    # service_name 复用为 TDSQL 默认库名 (可留空)
-                    database=getattr(config, 'service_name', None) or None,
-                    connect_timeout=CONNECT_TIMEOUT_SEC,
-                    read_timeout=READ_TIMEOUT_SEC,
-                    charset='utf8mb4',
-                    cursorclass=pymysql.cursors.DictCursor,
-                )
-            except Exception as e:
-                last_err = e
-                if attempt < CONNECT_RETRIES - 1:
-                    time.sleep(RETRY_BACKOFF_SEC)
-        raise last_err
-
     # ==================================================
     # 主采集入口
     # ==================================================

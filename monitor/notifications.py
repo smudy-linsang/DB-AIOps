@@ -84,8 +84,20 @@ def _post_webhook(url: str, payload: dict) -> dict:
 # 邮件通知
 # ------------------------------------------------------------------
 
-def send_email_alert(title: str, body: str) -> bool:
+def _dispatch_notice(channel, event_id):
+    from monitor import appconf
+    if channel not in appconf.get('NOTIFICATION_APPROVED_CHANNELS'):
+        return None
+    reference = f'，事件编号 {event_id}' if type(event_id) is int and event_id > 0 else ''
+    return '数据库运维通知', f'请登录行内运维平台查看{reference}。'
+
+
+def send_email_alert(title: str, body: str, *, event_id=None) -> bool:
     """发送邮件告警，返回是否成功"""
+    notice = _dispatch_notice('email', event_id)
+    if not notice:
+        return False
+    title, body = notice
     recipients = getattr(settings, 'ADMIN_EMAILS', [])
     if not recipients:
         return False
@@ -100,10 +112,10 @@ def send_email_alert(title: str, body: str) -> bool:
         logger.info(f"[Email] 发送成功：{title}")
         return True
     except Exception as e:
-        logger.warning(f"[Email] 发送失败：{e}")
+        logger.warning("[Email] 发送失败：%s", type(e).__name__)
         # W6-L2: "告警发不出去"必须可见 —— 计数供 /system/degradations 暴露
         from monitor import degrade
-        degrade.note('notify.email', exc=e)
+        degrade.note('notify.email', reason=type(e).__name__)
         return False
 
 
@@ -122,11 +134,15 @@ def _dingtalk_sign(secret: str, timestamp: int) -> str:
     return urllib.parse.quote_plus(base64.b64encode(hmac_code))
 
 
-def send_dingtalk_alert(title: str, body: str) -> bool:
+def send_dingtalk_alert(title: str, body: str, *, event_id=None) -> bool:
     """
     发送钉钉自定义机器人 Webhook 通知。
     若 DINGTALK_WEBHOOK 未配置则静默跳过。
     """
+    notice = _dispatch_notice('dingtalk', event_id)
+    if not notice:
+        return False
+    title, body = notice
     webhook = getattr(settings, 'DINGTALK_WEBHOOK', '').strip()
     if not webhook:
         return False
@@ -168,7 +184,7 @@ def send_dingtalk_alert(title: str, body: str) -> bool:
 # 企业微信 Webhook 通知（新增）
 # ------------------------------------------------------------------
 
-def send_wecom_alert(title: str, body: str, mentioned_mobile: str = None) -> bool:
+def send_wecom_alert(title: str, body: str, mentioned_mobile: str = None, *, event_id=None) -> bool:
     """
     发送企业微信自定义机器人 Webhook 通知。
     若 WECOM_WEBHOOK 未配置则静默跳过。
@@ -178,6 +194,10 @@ def send_wecom_alert(title: str, body: str, mentioned_mobile: str = None) -> boo
         body: 消息内容
         mentioned_mobile: 被 @ 的手机号（可选）
     """
+    notice = _dispatch_notice('wecom', event_id)
+    if not notice:
+        return False
+    title, body = notice
     webhook = getattr(settings, 'WECOM_WEBHOOK', '').strip()
     if not webhook:
         return False
@@ -196,10 +216,6 @@ def send_wecom_alert(title: str, body: str, mentioned_mobile: str = None) -> boo
             'content': content
         }
     }
-    
-    # 如果指定了被 @ 的手机号
-    if mentioned_mobile:
-        payload['markdown']['mentioned_mobile_list'] = [mentioned_mobile]
     
     try:
         result = _post_webhook(webhook, payload)
@@ -316,9 +332,9 @@ def send_alert_notification(alert) -> dict:
     body = alert.description
     
     results = {
-        'email': send_email_alert(title, body),
-        'dingtalk': send_dingtalk_alert(title, body),
-        'wecom': send_wecom_alert(title, body)
+        'email': send_email_alert(title, body, event_id=getattr(alert, 'pk', None)),
+        'dingtalk': send_dingtalk_alert(title, body, event_id=getattr(alert, 'pk', None)),
+        'wecom': send_wecom_alert(title, body, event_id=getattr(alert, 'pk', None))
     }
     
     return results

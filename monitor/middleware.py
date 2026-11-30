@@ -107,7 +107,7 @@ class AuditLogMiddleware:
     """
     操作审计中间件
 
-    拦截所有写操作（POST/PUT/PATCH/DELETE），将请求信息记录到 AuditLog 表。
+    在业务执行前登记访问，在响应返回时记录结果。正文与查询参数不入审计。
     排除认证、健康检查、静态资源等路径。
     """
 
@@ -115,107 +115,68 @@ class AuditLogMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        # 只拦截写操作
-        if request.method in AUDIT_METHODS:
-            self._record_if_needed(request)
-        return self.get_response(request)
+        from django.db import transaction
+        from django.urls import Resolver404, resolve
+        from monitor.models import AuditLog
+        from monitor.request_context import get_request_id
 
-    def _record_if_needed(self, request):
-        """判断是否需要记录，如需要则写入 AuditLog"""
-        path = request.path
-
-        # 检查豁免路径
-        for prefix in AUDIT_EXEMPT_PREFIXES:
-            if path.startswith(prefix):
-                return
-
-        # 提取操作者信息
-        user_info = self._get_user_info(request)
-
-        # 映射 HTTP 方法 → 操作类型
-        action_map = {
-            'POST': 'API_CREATE',
-            'PUT': 'API_UPDATE',
-            'PATCH': 'API_UPDATE',
-            'DELETE': 'API_DELETE',
-        }
-        action_type = action_map.get(request.method, 'API_UNKNOWN')
-
-        # 尝试提取请求体摘要（限制长度避免存储过大）
-        body_summary = self._get_body_summary(request)
-
-        # 记录审计日志
+        path = request.path_info
+        if (not path.startswith('/api/') or path.startswith(AUDIT_EXEMPT_PREFIXES)
+                or request.method not in AUDIT_METHODS | {'GET', 'HEAD'}):
+            return self.get_response(request)
         try:
-            from django.db import transaction
-            from monitor.models import AuditLog as AuditLogModel
-            # 包在保存点里：万一写失败，回滚保存点即可，不会污染外层事务
+            match = resolve(path)
+        except Resolver404:
+            return self.get_response(request)
+        action = {'GET': 'API_READ', 'HEAD': 'API_READ', 'POST': 'API_CREATE',
+                  'PUT': 'API_UPDATE', 'PATCH': 'API_UPDATE', 'DELETE': 'API_DELETE'}[request.method]
+        # Store the route template and numeric object keys, never arbitrary URL or request values.
+        route = '/' + match.route.lstrip('/')
+        target = {k: v for k, v in match.kwargs.items() if type(v) is int}
+        context = {'request_id': get_request_id(), 'method': request.method, 'route': route,
+                   'target': target, 'user_id': self._actor_id(request)}
+        try:
             with transaction.atomic():
-                AuditLogModel.objects.create(
-                    config_id=self._extract_db_config_id(path),
-                    action_type=action_type,
-                    description=f'{user_info} {request.method} {path}',
-                    sql_command=body_summary,
-                    risk_level=self._assess_risk(request.method, path),
-                    status='success',
-                    execution_context={
-                        'user_info': user_info,
-                        'method': request.method,
-                        'path': path,
-                        'query_string': request.META.get('QUERY_STRING', '')[:500],
-                        'remote_addr': self._get_client_ip(request),
-                        'user_agent': request.META.get('HTTP_USER_AGENT', '')[:200],
-                    },
-                )
-        except Exception:
-            # 审计日志写入失败不应影响正常请求。
-            # 注意：在 PostgreSQL 下，失败的 INSERT 会污染当前事务，
-            # 后续查询将报 InFailedSqlTransaction。这里主动回滚到保存点隔离影响。
-            logger.warning('AuditLog write failed', exc_info=True)
+                audit = AuditLog.objects.create(
+                    config_id=self._extract_db_config_id(path), action_type=action,
+                    description=f'{request.method} {route}', sql_command='',
+                    risk_level=self._assess_risk(request.method, route), status='executing',
+                    execution_context=context)
+        except Exception as exc:
+            logger.error('审计登记失败，业务请求已拦截 (%s)', type(exc).__name__)
+            return JsonResponse({'error': '审计服务暂不可用'}, status=503)
 
-    @staticmethod
-    def _get_user_info(request):
-        """从请求中提取用户信息"""
-        # 优先从 Token 认证中获取
-        auth_header = request.META.get('HTTP_AUTHORIZATION', '')
-        if auth_header.startswith('Bearer '):
-            token = auth_header[7:]
-            try:
-                from monitor.auth import TokenManager
-                user_info = TokenManager.validate_token(token)
-                if user_info:
-                    return user_info.get('username', 'token_user')
-            except Exception:
-                pass
-
-        # Session 认证
-        if hasattr(request, 'user') and request.user.is_authenticated:
-            return request.user.username
-
-        return 'anonymous'
-
-    @staticmethod
-    def _get_body_summary(request):
-        """提取请求体摘要"""
+        code = 500
         try:
-            if request.body:
-                body = request.body.decode('utf-8')[:2000]
-                # 尝试解析 JSON 以移除密码等敏感字段
-                try:
-                    parsed = json.loads(body)
-                    if isinstance(parsed, dict):
-                        for key in (
-                            'password', 'old_password', 'new_password', 'confirm_password',
-                            'api_key', 'llm_api_key', 'secret_key', 'access_token',
-                        ):
-                            if key in parsed:
-                                parsed[key] = '******'
-                        return json.dumps(parsed, ensure_ascii=False)[:2000]
-                except (json.JSONDecodeError, ValueError):
-                    pass
-                return body
-        except Exception:
-            pass
-        return ''
+            response = self.get_response(request)
+            code = response.status_code
+            response["Cache-Control"] = "private, no-store"
+            return response
+        finally:
+            user_id = getattr(getattr(request, 'user', None), 'pk', None) or context['user_id']
+            context.update(user_id=user_id, http_status=code)
+            status = 'success' if code < 400 else 'rejected' if code in (401, 403) else 'failed'
+            # Structured, body-free stream for a separately administered collector.
+            logging.getLogger('monitor.audit.access').info('%s', json.dumps(
+                dict(context, audit_id=audit.pk, instance_id=audit.original_config_id,
+                     occurred_at=timezone.now().isoformat(), status=status)))
+            try:
+                with transaction.atomic():
+                    AuditLog.objects.filter(pk=audit.pk).update(
+                        status=status, executor=str(user_id) if user_id else None,
+                        execute_time=timezone.now(), execution_context=context)
+            except Exception as exc:
+                logger.error('审计结果回写失败 audit_id=%s (%s)', audit.pk, type(exc).__name__)
+
+    @staticmethod
+    def _actor_id(request):
+        from monitor.auth import TokenManager
+        header = request.META.get('HTTP_AUTHORIZATION', '').split(' ', 1)
+        if len(header) == 2 and header[0] in ('Bearer', 'Token'):
+            identity = TokenManager.validate_token(header[1])
+            if identity:
+                return identity.get('user_id')
+        return getattr(getattr(request, 'user', None), 'pk', None)
 
     @staticmethod
     def _extract_db_config_id(path):
@@ -250,14 +211,6 @@ class AuditLogMiddleware:
             return 'medium'
         # POST 创建操作为低风险
         return 'low'
-
-    @staticmethod
-    def _get_client_ip(request):
-        """获取客户端真实 IP"""
-        xff = request.META.get('HTTP_X_FORWARDED_FOR')
-        if xff:
-            return xff.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR', '')
 
 
 class ExceptionMiddleware:

@@ -298,7 +298,7 @@ def execute_run(run_id: str) -> dict:
     conn = None
     step_results = []
     try:
-        conn = DbConnector.get_connection(config)
+        conn = DbConnector.get_connection(config, readonly=False)
 
         # kill 类动作必须以目标库实时账号为准，不能相信浏览器或旧事件中的用户名。
         if pb.playbook_id == 'PB-LOCK-KILL-BLOCKER':

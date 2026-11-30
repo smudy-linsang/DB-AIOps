@@ -11,19 +11,11 @@ Redo日志、行锁时间、临时表、排序统计、长事务、死锁记录�
 临时表空间、对象汇总、高可用状态、Buffer Pool详情、资源限制。
 """
 
-import pymysql
 
 from monitor.checkers.base import BaseDBChecker, LOCK_TIME_THRESHOLD, safe_rows, safe_scalar
 
 
 class MySQLChecker(BaseDBChecker):
-
-    def get_connection(self, config):
-        return pymysql.connect(
-            host=config.host, port=config.port,
-            user=config.username, password=config.get_password(),
-            connect_timeout=5, cursorclass=pymysql.cursors.DictCursor
-        )
 
     def collect_metrics(self, config, conn):
         with conn.cursor() as cursor:

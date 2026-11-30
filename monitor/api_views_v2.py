@@ -199,6 +199,7 @@ class BlockingGraphView(_BaseV2View):
         conn = None
         try:
             from monitor.db_connector import DbConnector
+            from monitor.collection_privacy import minimize_observation
             from monitor.sentinel import sample_sessions
             from monitor.api_views_perf import _build_blocking_tree
 
@@ -212,7 +213,7 @@ class BlockingGraphView(_BaseV2View):
             return self.ok(
                 degraded=False,
                 observed_at=timezone.now().isoformat(),
-                root_blockers=_build_blocking_tree(rows),
+                root_blockers=_build_blocking_tree(minimize_observation(rows)),
             )
         except Exception as e:
             logger.warning("[api-v2] 实时阻塞图采集失败 config_id=%s: %s", cfg.id, e)

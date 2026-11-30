@@ -28,7 +28,8 @@ from monitor.baseline_engine import BaselineEngine
 from monitor.intelligent_baseline_engine import IntelligentBaselineEngine
 # V2.6 W4-03: RCA 统一到 rca_engine_v2（原 from monitor.rca_engine import RCAEngine）
 from monitor.auto_remediation_engine import AutoRemediationEngine
-from monitor.auth import require_auth, require_permission, Perm
+from monitor.auth import require_auth, require_permission, get_user_database_ids, Perm
+from monitor.collection_privacy import minimize_observation
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ def _error(message: str, status: int = 500) -> JsonResponse:
 @require_auth
 @require_permission(Perm.METRICS_VIEW)
 def api_latest_metrics(request, config_id):
-    config = get_object_or_404(DatabaseConfig, id=config_id)
+    config = get_object_or_404(DatabaseConfig.objects.visible_to(request.user), id=config_id)
     latest_log = MonitorLog.objects.filter(config=config).order_by('-create_time').first()
     if not latest_log:
         return JsonResponse({'error': 'No data'})
@@ -54,7 +55,7 @@ def api_latest_metrics(request, config_id):
         return JsonResponse({
             'status': latest_log.status,
             'time': latest_log.create_time.isoformat(),
-            'metrics': data,
+            'metrics': minimize_observation(data),
         })
     except Exception:
         logger.exception("[api_latest_metrics] 解析监控日志失败 config_id=%s", config_id)
@@ -65,7 +66,7 @@ def api_latest_metrics(request, config_id):
 @require_auth
 @require_permission(Perm.BASELINE_VIEW)
 def api_baseline(request, config_id):
-    config = get_object_or_404(DatabaseConfig, id=config_id)
+    config = get_object_or_404(DatabaseConfig.objects.visible_to(request.user), id=config_id)
     try:
         engine = BaselineEngine(config)
         report = engine.get_full_baseline_report(days=7)
@@ -79,7 +80,7 @@ def api_baseline(request, config_id):
 @require_auth
 @require_permission(Perm.BASELINE_VIEW)
 def api_intelligent_baseline(request, config_id):
-    config = get_object_or_404(DatabaseConfig, id=config_id)
+    config = get_object_or_404(DatabaseConfig.objects.visible_to(request.user), id=config_id)
     try:
         days = int(request.GET.get('days', 14))
     except (TypeError, ValueError):
@@ -97,7 +98,7 @@ def api_intelligent_baseline(request, config_id):
 @require_auth
 @require_permission(Perm.METRICS_VIEW)
 def api_anomaly_detection(request, config_id):
-    config = get_object_or_404(DatabaseConfig, id=config_id)
+    config = get_object_or_404(DatabaseConfig.objects.visible_to(request.user), id=config_id)
     latest_log = MonitorLog.objects.filter(config=config, status='UP').order_by('-create_time').first()
     if not latest_log:
         return JsonResponse({'error': 'No data'}, status=404)
@@ -120,7 +121,7 @@ def api_anomaly_detection(request, config_id):
 @require_auth
 @require_permission(Perm.BASELINE_VIEW)
 def api_baseline_trend(request, config_id):
-    config = get_object_or_404(DatabaseConfig, id=config_id)
+    config = get_object_or_404(DatabaseConfig.objects.visible_to(request.user), id=config_id)
     metric_key = request.GET.get('metric_key', 'active_connections')
     try:
         window_hours = int(request.GET.get('window_hours', 24))
@@ -191,6 +192,15 @@ def health_check(request):
 # ── 自愈审批 JSON API ─────────────────────────────────────
 # 以下接口返回 JSON，前端通过 Axios 调用
 
+def _audit_for_request(request, audit_id, *, write=False):
+    records = AuditLog.objects.select_related('config')
+    if get_user_database_ids(request.user) is not None:
+        records = records.filter(config__in=DatabaseConfig.objects.visible_to(request.user))
+    if write:
+        records = records.filter(config__isnull=False).exclude(action_type__startswith='API_')
+    return records.get(pk=audit_id)
+
+
 @csrf_exempt
 @require_auth
 @require_permission(Perm.TICKETS_APPROVE)
@@ -202,7 +212,7 @@ def approve_operation(request, audit_id):
         return JsonResponse({'success': False, 'message': '仅支持 POST 请求'}, status=405)
 
     try:
-        audit = AuditLog.objects.get(id=audit_id)
+        audit = _audit_for_request(request, audit_id, write=True)
     except AuditLog.DoesNotExist:
         return JsonResponse({'success': False, 'message': '审计记录不存在'}, status=404)
 
@@ -226,7 +236,7 @@ def reject_operation(request, audit_id):
 
     reason = request.POST.get('reason', '')
     try:
-        audit = AuditLog.objects.get(id=audit_id)
+        audit = _audit_for_request(request, audit_id, write=True)
     except AuditLog.DoesNotExist:
         return JsonResponse({'success': False, 'message': '审计记录不存在'}, status=404)
 
@@ -244,13 +254,14 @@ def reject_operation(request, audit_id):
 @require_permission(Perm.AUDIT_LOGS_VIEW)
 def get_audit_detail(request, audit_id):
     try:
-        audit = AuditLog.objects.get(id=audit_id)
+        audit = _audit_for_request(request, audit_id)
         return JsonResponse({
             'success': True,
             'audit': {
                 'id': audit.id,
-                'config_name': audit.config.name,
-                'db_type': audit.config.db_type,
+                'config_name': audit.config.name if audit.config else None,
+                'original_config_id': audit.original_config_id,
+                'db_type': audit.config.db_type if audit.config else None,
                 'action_type': audit.action_type,
                 'action_display': audit.get_action_type_display(),
                 'risk_level': audit.risk_level,
@@ -258,7 +269,8 @@ def get_audit_detail(request, audit_id):
                 'status': audit.status,
                 'status_display': audit.get_status_display(),
                 'description': audit.description,
-                'sql_command': audit.sql_command,
+                'sql_command': '' if audit.action_type.startswith('API_') else audit.sql_command,
+                'access_result': audit.access_result,
                 'rollback_command': audit.rollback_command or '',
                 'executor': audit.executor or '',
                 'create_time': audit.create_time.isoformat() if audit.create_time else None,
@@ -282,7 +294,7 @@ def execute_operation(request, audit_id):
         return JsonResponse({'success': False, 'message': '仅支持 POST 请求'}, status=405)
 
     try:
-        audit = AuditLog.objects.get(id=audit_id)
+        audit = _audit_for_request(request, audit_id, write=True)
     except AuditLog.DoesNotExist:
         return JsonResponse({'success': False, 'message': '审计记录不存在'}, status=404)
 
@@ -328,7 +340,7 @@ def execute_operation(request, audit_id):
 @require_permission(Perm.DATABASES_TOGGLE_ACTIVE)
 def db_toggle_active(request, config_id):
     """切换数据库启用/禁用状态"""
-    config = get_object_or_404(DatabaseConfig, id=config_id)
+    config = get_object_or_404(DatabaseConfig.objects.visible_to(request.user), id=config_id)
     if request.method == 'POST':
         config.is_active = not config.is_active
         config.save(update_fields=['is_active'])

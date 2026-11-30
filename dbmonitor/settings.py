@@ -492,7 +492,18 @@ PROCESS_LEASE_RENEW_SEC = int(os.environ.get('PROCESS_LEASE_RENEW_SEC', 10))
 # Phase 8 AI 智能诊断配置 (phase8/20 §1)
 # ==========================================
 # 8A: LLM 诊断大脑 (默认关闭; 关闭时行为等同 Phase 7)
+# Reference managed credentials by ID. No database password is copied into these policies.
+TARGET_DB_TLS_REQUIRED = IS_PRODUCTION or _envbool('TARGET_DB_TLS_REQUIRED', False)
+TARGET_DB_CA_FILE = os.environ.get('TARGET_DB_CA_FILE', '')
+TARGET_DB_OPERATOR_PROFILES = tuple(x.strip() for x in os.getenv('TARGET_DB_OPERATOR_PROFILES', '').split(',') if x.strip())
+TARGET_DM_TLS_GATEWAYS = tuple(x.strip() for x in os.getenv('TARGET_DM_TLS_GATEWAYS', '').split(',') if x.strip())
 LLM_ENABLED = _envbool('LLM_ENABLED', False)
+# Approvals are issued by the deployment owner, independently of web-managed credentials.
+LLM_APPROVED_ROUTES = tuple(x.strip().lower() for x in os.getenv('LLM_APPROVED_ROUTES', '').split(',') if x.strip())
+LLM_INTERNAL_ENDPOINT_HOSTS = tuple(
+    x.strip().lower().rstrip('.') for x in os.getenv('LLM_INTERNAL_ENDPOINT_HOSTS', '').split(',') if x.strip()
+)
+NOTIFICATION_APPROVED_CHANNELS = tuple(x.strip().lower() for x in os.getenv('NOTIFICATION_APPROVED_CHANNELS', '').split(',') if x.strip())
 LLM_PROVIDER = os.environ.get('LLM_PROVIDER', 'openai_compat')
 LLM_BASE_URL = os.environ.get('LLM_BASE_URL', 'http://localhost:11434/v1')
 LLM_API_KEY = os.environ.get('LLM_API_KEY', 'ollama')

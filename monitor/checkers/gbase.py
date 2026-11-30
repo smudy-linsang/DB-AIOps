@@ -8,25 +8,11 @@ InnoDB缓冲池、InnoDB行操作、临时表、排序统计、网络吞吐、
 Handler统计、表打开统计、Top SQL、对象统计、高可用状态、资源限制。
 """
 
-import pymysql
 from monitor.checkers.base import BaseDBChecker
 
 
 class GbaseChecker(BaseDBChecker):
     """Gbase8a 检查器 - 基于MySQL协议，增加集群特性"""
-
-    def get_connection(self, config):
-        """Gbase8a 使用 MySQL 协议连接，需指定默认数据库"""
-        database = getattr(config, 'service_name', None) or 'gbase'
-        return pymysql.connect(
-            host=config.host,
-            port=config.port,
-            user=config.username,
-            password=config.get_password(),
-            database=database,
-            connect_timeout=5,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
 
     def collect_metrics(self, config, conn):
         """Gbase8a 检查器 - 基于MySQL协议，增加集群特性"""

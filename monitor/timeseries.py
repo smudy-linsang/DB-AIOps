@@ -27,6 +27,9 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 
+from monitor.collection_privacy import minimize_observation
+
+
 class TimeseriesStorage:
     """时序数据存储管理器
 
@@ -474,6 +477,7 @@ class TimeseriesStorage:
         """批量写会话样本。rows: list[dict]，键为 _SESSION_COLS 子集; time=now 统一。"""
         if not rows:
             return False
+        rows = minimize_observation(rows)
         try:
             from psycopg2.extras import execute_values
             with self.cursor() as cur:
@@ -522,6 +526,7 @@ class TimeseriesStorage:
         """批量写 sql_stat 增量行。rows: list[dict], 键为 _SQLSTAT_COLS 子集。"""
         if not rows:
             return False
+        rows = minimize_observation(rows)
         try:
             from psycopg2.extras import execute_values
             with self.cursor() as cur:
@@ -551,7 +556,7 @@ class TimeseriesStorage:
                     f"SELECT {cols} FROM session_sample WHERE db_config_id=%s AND time BETWEEN %s AND %s ORDER BY time",
                     (db_config_id, since, until))
                 names = ['time'] + list(self._SESSION_COLS)
-                return [dict(zip(names, row)) for row in cur.fetchall()]
+                return [minimize_observation(dict(zip(names, row))) for row in cur.fetchall()]
         except Exception as e:
             logger.error(f"[Timeseries] 会话样本查询失败: {e}")
             return []

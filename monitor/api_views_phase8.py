@@ -566,8 +566,7 @@ class LlmConfigView(_BaseView):
             base_url = getattr(settings, 'LLM_BASE_URL', '')
             model = getattr(settings, 'LLM_MODEL', '')
             enabled = bool(getattr(settings, 'LLM_ENABLED', False))
-        masked_key = (f"{api_key[:4]}****{api_key[-4:]}" if len(api_key) > 8
-                      else ("****" if api_key else ""))
+        masked_key = '****' if api_key else ''
 
         return self.ok(
             llm_enabled=enabled,
@@ -614,6 +613,8 @@ class LlmConfigView(_BaseView):
                 'model_name': model, 'priority': 1, 'weight': 1,
             },
         )
+        if credential.base_url.rstrip('/') != base_url:
+            credential.api_key = ''
         credential.provider_type = provider_type
         credential.base_url = base_url
         credential.model_name = model
@@ -738,7 +739,10 @@ class LlmCredentialDetailView(_BaseView):
             cred.provider_type = data['provider_type']
         if 'base_url' in data and data['base_url'].strip():
             try:
-                cred.base_url = validate_llm_base_url(data['base_url'].strip())
+                endpoint = validate_llm_base_url(data['base_url'].strip())
+                if cred.base_url.rstrip('/') != endpoint:
+                    cred.api_key = ''
+                cred.base_url = endpoint
             except LLMEndpointValidationError as exc:
                 return self.err('BAD_REQUEST', str(exc), 400)
         if 'api_key' in data and data['api_key'].strip():
@@ -892,12 +896,9 @@ class LlmTestConnectionView(_BaseView):
             name='系统默认').first() or LLMProviderCredential.objects.filter(
                 is_active=True).order_by('priority', '-weight').first()
         from monitor.llm.providers import OpenAICompatProvider
-        stored_key = ''
-        if default_credential:
-            try:
-                stored_key = default_credential.get_api_key()
-            except ValueError:
-                stored_key = ''
+        configured_endpoint = (default_credential.base_url if default_credential
+                               else getattr(settings, 'LLM_BASE_URL', ''))
+        endpoint = override_base or configured_endpoint
         result = {
             'ok': False,
             'model': override_model or (default_credential.model_name if default_credential
@@ -905,10 +906,13 @@ class LlmTestConnectionView(_BaseView):
             'latency_ms': 0,
         }
         try:
+            api_key = override_key
+            if not api_key and endpoint.rstrip('/') == configured_endpoint.rstrip('/'):
+                api_key = (default_credential.get_api_key() if default_credential
+                           else getattr(settings, 'LLM_API_KEY', ''))
             provider = OpenAICompatProvider(
-                base_url=override_base or (default_credential.base_url if default_credential
-                                           else getattr(settings, 'LLM_BASE_URL', '')),
-                api_key=override_key or stored_key or getattr(settings, 'LLM_API_KEY', ''),
+                base_url=endpoint,
+                api_key=api_key,
                 model=override_model or (default_credential.model_name if default_credential
                                          else getattr(settings, 'LLM_MODEL', '')),
                 timeout=15

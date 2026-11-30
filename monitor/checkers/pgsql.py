@@ -11,22 +11,12 @@ Top SQL扩展、高可用状态汇总、资源限制增强。
 
 import traceback
 
-import psycopg2
 
 from monitor.checkers.base import BaseDBChecker, LOCK_TIME_THRESHOLD
 from monitor.pg_capacity import postgresql_db_used_pct
 
 
 class PostgreSQLChecker(BaseDBChecker):
-
-    def get_connection(self, config):
-        dbname = config.service_name if config.service_name else 'postgres'
-        conn = psycopg2.connect(
-            database=dbname, user=config.username, password=config.get_password(),
-            host=config.host, port=config.port, connect_timeout=5
-        )
-        conn.autocommit = True  # Avoid "current transaction aborted" errors
-        return conn
 
     def collect_metrics(self, config, conn):
         cur = conn.cursor()

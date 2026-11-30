@@ -320,11 +320,11 @@ class AlertManager:
         for channel in channels:
             try:
                 if channel == 'email':
-                    results['email'] = send_email_alert(title, body)
+                    results['email'] = send_email_alert(title, body, event_id=getattr(alert, 'pk', None))
                 elif channel == 'dingtalk':
-                    results['dingtalk'] = send_dingtalk_alert(title, body)
+                    results['dingtalk'] = send_dingtalk_alert(title, body, event_id=getattr(alert, 'pk', None))
                 elif channel == 'wecom':
-                    results['wecom'] = send_wecom_alert(title, body)
+                    results['wecom'] = send_wecom_alert(title, body, event_id=getattr(alert, 'pk', None))
                 else:
                     logger.warning(f"[AlertManager] 未知通知渠道: {channel}")
                     results[channel] = False

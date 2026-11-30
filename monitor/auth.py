@@ -113,6 +113,7 @@ class Perm:
     # -- 报表 --
     REPORTS_VIEW = 'reports.view'
     REPORTS_GENERATE = 'reports.generate'
+    REPORTS_EXPORT = 'reports.export'
 
     # -- 审计日志 --
     AUDIT_LOGS_VIEW = 'audit_logs.view'
@@ -177,6 +178,7 @@ PERMISSION_META = {
     # -- 报表 --
     Perm.REPORTS_VIEW: '查看报表',
     Perm.REPORTS_GENERATE: '生成报表',
+    Perm.REPORTS_EXPORT: '导出实例报表',
     # -- 审计日志 --
     Perm.AUDIT_LOGS_VIEW: '查看审计日志',
     # -- 用户管理 --
@@ -213,7 +215,7 @@ PERMISSION_GROUPS = [
     {'group': '业务拓扑', 'permissions': [
         Perm.BUSINESS_TOPOLOGY_VIEW, Perm.BUSINESS_TOPOLOGY_MANAGE,
     ]},
-    {'group': '报表中心', 'permissions': [Perm.REPORTS_VIEW, Perm.REPORTS_GENERATE]},
+    {'group': '报表中心', 'permissions': [Perm.REPORTS_VIEW, Perm.REPORTS_GENERATE, Perm.REPORTS_EXPORT]},
     {'group': '审计日志', 'permissions': [Perm.AUDIT_LOGS_VIEW]},
     {'group': '用户管理', 'permissions': [Perm.USERS_VIEW, Perm.USERS_MANAGE]},
     {'group': '角色管理', 'permissions': [Perm.ROLES_VIEW, Perm.ROLES_MANAGE]},
@@ -456,14 +458,14 @@ def get_user_database_ids(user: User) -> Optional[List[int]]:
         None - 用户可以访问所有数据库
         List[int] - 用户只能访问这些数据库
     """
+    if not getattr(user, 'is_active', False):
+        return []
     try:
-        profile = UserProfile.objects.get(user=user)
-        if profile.allowed_databases:
-            return profile.allowed_databases
-        else:
-            return None
+        profile = UserProfile.objects.select_related('role').get(user=user)
     except UserProfile.DoesNotExist:
-        return None
+        return []
+    return None if profile.all_databases else profile.allowed_databases
+
 
 
 def is_super_admin(user: User) -> bool:

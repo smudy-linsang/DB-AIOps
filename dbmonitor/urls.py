@@ -40,7 +40,7 @@ from monitor.api_views import (
     AlertNotificationLogView,
     BusinessSystemListView, BusinessSystemDetailView,
     DatabaseTopologyView, DatabaseImpactView,
-    ReportListView, ReportDownloadView,
+    ReportListView, ReportDownloadView, ReportPreviewView,
     # Phase 5 API
     TicketCreateView, CapacityOverviewView, CapacityPredictNowView,
     TopologyOverviewView, ReportGenerateView, NotificationTestView,
@@ -234,6 +234,7 @@ urlpatterns = [
 
     # ========== Phase 4: 报表 ==========
     path('api/v1/reports/', ReportListView.as_view()),
+    path('api/v1/reports/<int:pk>/preview/', ReportPreviewView.as_view()),
     path('api/v1/reports/<int:pk>/download/', ReportDownloadView.as_view()),
     path('api/v1/reports/generate/', ReportGenerateView.as_view()),
 

@@ -65,13 +65,14 @@ export default function ReportList() {
     [previewHtml],
   );
 
-  const handlePreview = (record) => {
-    if (record.content_html) {
+  const handlePreview = async (record) => {
+    try {
+      const blob = await reportAPI.preview(record.id);
+      setPreviewHtml(await blob.text());
       setPreviewTitle(record.title);
-      setPreviewHtml(record.content_html);
       setPreviewVisible(true);
-    } else {
-      message.info('该报表暂无预览内容');
+    } catch {
+      message.error('报表不可访问');
     }
   };
 
@@ -133,10 +134,6 @@ export default function ReportList() {
       render: (_, r) => `${r.period_start} ~ ${r.period_end}`,
     },
     {
-      title: '收件人', dataIndex: 'recipients', key: 'recipients', width: 200,
-      render: v => v?.length ? v.join(', ') : '-',
-    },
-    {
       title: '状态', dataIndex: 'status', key: 'status', width: 90,
       render: v => <Tag color={statusColors[v]}>{statusLabels[v] || v}</Tag>,
     },
@@ -153,9 +150,9 @@ export default function ReportList() {
           <Tooltip title="预览">
             <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handlePreview(r)} />
           </Tooltip>
-          <Tooltip title="下载">
+          <PermissionGuard code={Perm.REPORTS_EXPORT}><Tooltip title="下载">
             <Button type="link" size="small" icon={<DownloadOutlined />} onClick={() => handleDownload(r)} />
-          </Tooltip>
+          </Tooltip></PermissionGuard>
         </Space>
       ),
     },

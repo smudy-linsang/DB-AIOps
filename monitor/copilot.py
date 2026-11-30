@@ -56,8 +56,6 @@ def get_global_managed_inventory(configs=None) -> Dict[str, Any]:
             'id': c.id,
             'name': c.name,
             'db_type': c.db_type,
-            'host': c.host,
-            'port': c.port,
             'status': last_log.status if last_log else 'UNKNOWN',
             'active_alerts_count': active_alerts,
             'cpu_cores': c.cpu_cores,
@@ -315,8 +313,6 @@ def _get_database_context(config: DatabaseConfig) -> Dict[str, Any]:
         'id': config.id,
         'name': config.name,
         'db_type': config.db_type,
-        'host': config.host,
-        'port': config.port,
         'is_active': config.is_active,
         'cpu_cores': config.cpu_cores,
         'autonomy_level': config.autonomy_level,
@@ -329,7 +325,7 @@ def _get_database_context(config: DatabaseConfig) -> Dict[str, Any]:
             msg = json.loads(latest_log.message) if isinstance(latest_log.message, str) else latest_log.message
             filtered = {}
             for k, v in (msg or {}).items():
-                if isinstance(v, (int, float, str)) and not isinstance(v, bool):
+                if type(v) in (int, float):
                     filtered[k] = v
             ctx['latest_metrics'] = filtered
             
@@ -485,11 +481,14 @@ def run_copilot_chat(query: str, config_id: Optional[int] = None,
             config=config, configs=visible_configs)
 
     # 3. 记忆宫殿 (Palace of Long-term Memory) 自动检索
-    recalled_memories = recall_memory_palace(
-        query, config=config, configs=visible_configs,
-        include_global=include_global_memories)
-    if recalled_memories:
-        tool_results['recalled_memories_from_palace'] = recalled_memories
+    from monitor.auth import Perm, has_permission
+    can_read_sql = user is not None and has_permission(user, Perm.SQL_MONITORING_VIEW)
+    if can_read_sql:
+        recalled_memories = recall_memory_palace(
+            query, config=config, configs=visible_configs,
+            include_global=include_global_memories)
+        if recalled_memories:
+            tool_results['recalled_memories_from_palace'] = recalled_memories
 
     # 4. 表空间/磁盘容量探查工具触发
     if any(k in q for k in ['空间', '表空间', '磁盘', '容量', 'tablespace', 'disk', '水位', '扩容']):
@@ -499,8 +498,12 @@ def run_copilot_chat(query: str, config_id: Optional[int] = None,
     if config:
             # 关键词证据路由：工具由服务端按意图触发，结果均带 available 证据状态。
             if any(k in q for k in ['ash', '等待', '阻塞', 'lock', '慢', '卡', '会话']):
-                tool_results['ash'] = get_realtime_ash(config)
-            if any(k in q for k in ['sql', 'explain', '计划', '索引', 'index', '优化']):
+                ash = get_realtime_ash(config)
+                if not can_read_sql:
+                    ash = {key: ash.get(key) for key in ('available', 'observed_at',
+                           'avg_wait_time_ms', 'blocked_session_count')}
+                tool_results['ash'] = ash
+            if can_read_sql and any(k in q for k in ['sql', 'explain', '计划', '索引', 'index', '优化']):
                 sql_text = _extract_sql(query)
                 tool_results['explain'] = (explain_sql(config, sql_text) if sql_text else {
                     'available': False,
@@ -524,20 +527,19 @@ def run_copilot_chat(query: str, config_id: Optional[int] = None,
         from monitor.llm.router import LLMRouterEngine
         messages = [{'role': 'system', 'content': COPILOT_SYSTEM_PROMPT}]
 
-        # 注入历史记录（最近 6 轮）
-        if history:
-            for h in history[-6:]:
-                if h.get('role') in ('user', 'assistant') and h.get('content'):
-                    messages.append({'role': h['role'], 'content': h['content']})
-
-        # 当前用户问题与工具产出上下文
-        user_prompt = f"用户提问：{query}\n"
-        if context_data:
-            user_prompt += f"\n【当前目标数据库实时上下文与时序】:\n```json\n{json.dumps(context_data, ensure_ascii=False, indent=2)}\n```\n"
-        if tool_results:
-            user_prompt += f"\n【Copilot 证据路由观测结果】:\n```json\n{json.dumps(tool_results, ensure_ascii=False, indent=2)}\n```\n"
-
-        messages.append({'role': 'user', 'content': user_prompt})
+        # Accept only server-defined intent names and aggregate numbers at the egress boundary.
+        # Queries, history, resource names, SQL, and arbitrary tool results stay inside the application.
+        metrics = context_data.get('latest_metrics') or {}
+        ash = tool_results.get('ash') or {}
+        summary = {key: metrics[key] for key in ('qps', 'tps', 'conn_usage_pct', 'active_connections')
+                   if type(metrics.get(key)) in (int, float)}
+        summary.update({key: ash[key] for key in ('avg_wait_time_ms', 'blocked_session_count')
+                        if type(ash.get(key)) in (int, float)})
+        intents = [key for key in ('global_inventory', 'ash', 'explain', 'tablespace_and_capacity',
+                                   'alerts_and_baselines', 'dryrun') if key in tool_results]
+        messages.append({'role': 'user', 'content': json.dumps(
+            {'任务': '根据可用汇总指标给出数据库运维建议', '场景': intents, '指标': summary},
+            ensure_ascii=False)})
 
         # 智能匹配 copilot_chat 场景并执行多模型自动降级调用 (单凭据 15s 超时迅速故障转移)
         router_res = LLMRouterEngine.chat(messages, scene='copilot_chat', timeout=15)
@@ -599,7 +601,7 @@ def _fallback_copilot_response(query: str, config: Optional[DatabaseConfig], con
         sections.append("- **数据库分布**: " + "、".join([f"{k.upper()}: {v}个" for k, v in inv.get('db_types_distribution', {}).items()]))
         sections.append("\n| ID | 实例名称 | 类型 | 主机端口 | 状态 | 活跃告警 | 自动驾驶级别 |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
         for d in inv.get('databases', []):
-            sections.append(f"| {d['id']} | **{d['name']}** | `{d['db_type']}` | {d['host']}:{d['port']} | {d['status']} | {d['active_alerts_count']} | L{d['autonomy_level']} |")
+            sections.append(f"| {d['id']} | **{d['name']}** | `{d['db_type']}` | {d['status']} | {d['active_alerts_count']} | L{d['autonomy_level']} |")
 
     if 'tablespace_and_capacity' in tool_results:
         ts_data = tool_results['tablespace_and_capacity']

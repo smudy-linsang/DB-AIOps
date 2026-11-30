@@ -42,8 +42,8 @@ class BaseDBChecker:
         self.cmd = command_instance
 
     def get_connection(self, config):
-        """获取数据库连接 - 子类实现"""
-        raise NotImplementedError
+        from monitor.db_connector import DbConnector
+        return DbConnector.get_connection(config, readonly=True)
 
     def collect_metrics(self, config, conn):
         """采集指标 - 子类实现，返回 dict"""
@@ -69,11 +69,11 @@ class BaseDBChecker:
             print(f"  {self.db_label()} [{config.name}]: 正常")
         except Exception as e:
             status = 'DOWN'
-            result_data = {"error": str(e)}
-            print(f"  X {self.db_label()} [{config.name}]: 失败 - {e}")
+            result_data = {"error": type(e).__name__}
+            print(f"  X {self.db_label()} [{config.name}]: 失败 - {type(e).__name__}")
             # W6-L2: 整轮采集失败（实例 DOWN），留痕供 /system/degradations 观察
             from monitor import degrade
-            degrade.note(f'collect.{self.db_label()}', reason=config.name, exc=e)
+            degrade.note(f'collect.{self.db_label()}', reason=type(e).__name__)
         finally:
             if conn:
                 try:

@@ -103,7 +103,7 @@ class Command(BaseCommand):
         try:
             from monitor.db_connector import DbConnector
             new_password = self._generate_password()
-            conn = DbConnector.get_connection(config)
+            conn = DbConnector.get_connection(config, readonly=False)
             try:
                 cursor = conn.cursor()
                 # 根据数据库类型生成 ALTER USER 语句

@@ -180,9 +180,9 @@ def capture(config, sql_digest, sql_text=None, source='auto', conn=None, db_name
         finally:
             cur.close()
 
-        # 原文随计划留存 (详情页/优化建议在 ASH 无样本时兜底读取)
-        if sql_text and isinstance(plan_json, dict):
-            plan_json = dict(plan_json, _sql_text=sql_text[:1000])
+        from monitor.collection_privacy import plan_structure
+        plan_json = plan_structure(plan_json)
+        plan_text = json.dumps(plan_json, ensure_ascii=False, indent=2)
 
         # BUG-119: 采集线程与用户手工 EXPLAIN 并发时，原实现(无事务无锁)会让
         # 两者都读到同一个 prev、都创建 is_current=True 的新行 —— 同一 digest

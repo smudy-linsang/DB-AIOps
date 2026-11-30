@@ -122,6 +122,7 @@ class ApiFailureDiagnosticLogTests(TestCase):
         # V2.6 W1: 该端点在本次加固中补了 sql_monitoring.view 权限闸
         self.user = _make_user('diag', perms=[Perm.SQL_MONITORING_VIEW])
         self.db = _make_db()
+        self.user.profile.allowed_databases = [self.db.id]
         degrade.reset()
 
     def test_slow_query_collect_failure_logs_with_request_id(self):

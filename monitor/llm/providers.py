@@ -79,7 +79,8 @@ class OpenAICompatProvider:
         from monitor.llm.security import validate_deployment_proxy_url, validate_llm_base_url
         self.base_url = validate_llm_base_url(
             base_url or getattr(settings, 'LLM_BASE_URL', ''))
-        self.api_key = api_key or getattr(settings, 'LLM_API_KEY', '')
+        default_key = getattr(settings, 'LLM_API_KEY', '') if not base_url else ''
+        self.api_key = default_key if api_key is None else api_key
         self.model = model or getattr(settings, 'LLM_MODEL', '')
         self.timeout = int(timeout or getattr(settings, 'LLM_TIMEOUT_SEC', 25))
         # 调用方参数只为兼容旧签名；运行时只信任部署期 settings。
@@ -98,7 +99,7 @@ class OpenAICompatProvider:
         headers = {'Content-Type': 'application/json'}
         if self.api_key:
             headers['Authorization'] = f"Bearer {self.api_key}"
-        proxies = None
+        proxies = {'https': '', 'http': '', 'all': ''}
         if self.proxy_url:
             proxies = {
                 'http': self.proxy_url,
@@ -119,11 +120,11 @@ class OpenAICompatProvider:
         if resp.status_code >= 500:
             raise LLMUnavailable(f"LLM 服务端错误: HTTP {resp.status_code}")
         if resp.status_code != 200:
-            raise LLMBadResponse(f"LLM 非预期状态码: HTTP {resp.status_code} {resp.text[:200]}")
+            raise LLMBadResponse(f"LLM 非预期状态码: HTTP {resp.status_code} ")
         try:
             return resp.json()
         except ValueError as e:
-            raise LLMBadResponse(f"LLM 响应非 JSON: {resp.text[:200]}") from e
+            raise LLMBadResponse(f"LLM 响应非 JSON: ") from e
 
     # ------------------------------------------------------------------
     def _is_gemini_native(self) -> bool:
@@ -135,6 +136,8 @@ class OpenAICompatProvider:
              scene: str = 'diagnosis', incident_id: str = '',
              timeout: int = None) -> ChatResult:
         """Chat Completions。支持 OpenAI 规范与 Gemini 原生 REST 规范。"""
+        from monitor.llm.security import require_approved_route
+        require_approved_route(scene, self.base_url)
         prompt_chars = sum(len(m.get('content') or '') for m in messages)
         t0 = time.time()
 
@@ -188,7 +191,7 @@ class OpenAICompatProvider:
                 if self.api_key.startswith('ya29.'): # OAuth2 Token 才发 Bearer
                     headers['Authorization'] = f"Bearer {self.api_key}"
 
-            proxies = None
+            proxies = {'https': '', 'http': '', 'all': ''}
             if self.proxy_url:
                 proxies = {'http': self.proxy_url, 'https': self.proxy_url}
 
@@ -203,20 +206,14 @@ class OpenAICompatProvider:
                 raise LLMUnavailable(f"Gemini API 服务不可达: {e}") from e
 
             if resp.status_code in (400, 401, 403):
-                err_text = ''
-                try:
-                    err_json = resp.json()
-                    err_text = err_json.get('error', {}).get('message') or resp.text[:200]
-                except Exception:
-                    err_text = resp.text[:200]
-                raise LLMUnavailable(f"Gemini 鉴权/请求异常 (HTTP {resp.status_code}): {err_text}")
+                raise LLMUnavailable(f"Gemini 请求被拒绝 (HTTP {resp.status_code})")
             if resp.status_code != 200:
-                raise LLMBadResponse(f"Gemini API 非预期响应 (HTTP {resp.status_code}): {resp.text[:300]}")
+                raise LLMBadResponse(f"Gemini API 非预期响应 (HTTP {resp.status_code}): ")
 
             try:
                 data = resp.json()
             except ValueError as e:
-                raise LLMBadResponse(f"Gemini 响应非 JSON: {resp.text[:200]}") from e
+                raise LLMBadResponse(f"Gemini 响应非 JSON: ") from e
 
             latency_ms = int((time.time() - t0) * 1000)
             content = ''
@@ -235,7 +232,7 @@ class OpenAICompatProvider:
                 if finish_reason:
                     content = f"[{finish_reason}]"
                 else:
-                    raise LLMBadResponse(f"Gemini 响应缺少有效文本: {json.dumps(data)[:200]}")
+                    raise LLMBadResponse("Gemini 响应缺少有效文本")
 
             usage = data.get('usageMetadata') or {}
             result = ChatResult(
@@ -304,6 +301,8 @@ class OpenAICompatProvider:
         """Embeddings。返回与 texts 等长的向量列表。"""
         if not texts:
             return []
+        from monitor.llm.security import require_approved_route
+        require_approved_route(scene, self.base_url)
         payload = {'model': self.model, 'input': texts}
         t0 = time.time()
         try:

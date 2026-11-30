@@ -8,26 +8,11 @@ SQL统计、缓冲池、事务、对象、RAC、ADG、配置参数、日志、HA
 """
 
 import datetime
-import oracledb
 
 from monitor.checkers.base import BaseDBChecker, LOCK_TIME_THRESHOLD
 
 
 class OracleChecker(BaseDBChecker):
-
-    def get_connection(self, config):
-        host = config.host
-        port = config.port or 1521
-        service_name = config.service_name
-        if service_name:
-            dsn = f"{host}:{port}/{service_name}"
-        else:
-            dsn = f"{host}:{port}"
-        return oracledb.connect(
-            user=config.username,
-            password=config.get_password(),
-            dsn=dsn,
-        )
 
     def collect_metrics(self, config, conn):
         cursor = conn.cursor()

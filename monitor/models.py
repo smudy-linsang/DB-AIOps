@@ -163,6 +163,7 @@ class AuditLog(models.Model):
         ('PURGE_TABLE', '清理表数据'),
         ('REBALANCE_SHARD', '分片重平衡'),
         ('EXECUTE_SQL', '执行自定义 SQL'),
+        ('API_READ', 'API 读取'),
         ('API_CREATE', 'API 创建'),
         ('API_UPDATE', 'API 更新'),
         ('API_DELETE', 'API 删除'),
@@ -190,7 +191,8 @@ class AuditLog(models.Model):
     # 而登录、用户管理、角色配置这类平台级操作根本没有关联实例 —— INSERT 触发
     # NotNullViolation，被中间件的 except 吞掉，审计记录静默丢失。
     # 审计追踪是合规特性，"大部分写操作查不到记录"是实质性缺陷。
-    config = models.ForeignKey(DatabaseConfig, on_delete=models.CASCADE,
+    original_config_id = models.PositiveBigIntegerField(null=True, editable=False)
+    config = models.ForeignKey(DatabaseConfig, on_delete=models.SET_NULL,
                                null=True, blank=True, verbose_name="数据库",
                                help_text="平台级操作（登录/用户/角色）无关联实例，可为空")
     incident = models.ForeignKey('Incident', on_delete=models.SET_NULL, null=True, blank=True,
@@ -230,7 +232,19 @@ class AuditLog(models.Model):
     update_time = models.DateTimeField(auto_now=True, verbose_name="更新时间")
     
     def __str__(self):
-        return f"{self.config.name} - {self.get_action_type_display()} - {self.status}"
+        return f"{self.original_config_id or self.config_id or '-'} - {self.get_action_type_display()} - {self.status}"
+
+    @property
+    def access_result(self):
+        if not self.action_type.startswith('API_'):
+            return None
+        context = self.execution_context or {}
+        return {key: context.get(key) for key in ('user_id', 'request_id', 'http_status', 'target')}
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.config_id:
+            self.original_config_id = self.config_id
+        super().save(*args, **kwargs)
     
     class Meta:
         verbose_name = "运维操作审计"
@@ -352,6 +366,7 @@ class UserProfile(models.Model):
 
     user = models.OneToOneField('auth.User', on_delete=models.CASCADE, related_name='profile', verbose_name="用户")
     role = models.ForeignKey(Role, on_delete=models.SET_NULL, null=True, blank=True, related_name='users', verbose_name="角色")
+    all_databases = models.BooleanField(default=False, verbose_name="明确授权所有实例")
     # 4NF: allowed_databases 多值已拆为 UserProfileDatabase 子表
 
     create_time = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
@@ -1033,6 +1048,9 @@ class DatabaseTopology(models.Model):
 # ==========================================
 class ReportRecord(models.Model):
     """报表生成记录"""
+
+    config = models.ForeignKey(DatabaseConfig, null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="reports", verbose_name="报表所属实例")
 
     REPORT_TYPE_CHOICES = (
         ('daily', '日报'), ('weekly', '周报'), ('monthly', '月报'),

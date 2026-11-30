@@ -26,8 +26,30 @@ const { Option } = Select;
 // ==========================================
 // 用户管理 Tab
 // ==========================================
+function InstanceScopeFields({ instances, canGrantAll }) {
+  return (
+    <>
+      {canGrantAll && (
+        <Form.Item name="all_databases" valuePropName="checked">
+          <Checkbox>授权全部实例（含以后新增的实例）</Checkbox>
+        </Form.Item>
+      )}
+      <Form.Item noStyle shouldUpdate={(prev, next) => prev.all_databases !== next.all_databases}>
+        {({ getFieldValue }) => !getFieldValue('all_databases') && (
+          <Form.Item name="allowed_databases" label="授权实例" extra="留空表示没有实例访问权。">
+            <Select mode="multiple" allowClear optionFilterProp="label"
+              options={instances.map(db => ({ value: db.id, label: db.name }))} />
+          </Form.Item>
+        )}
+      </Form.Item>
+    </>
+  );
+}
+
 function UsersTab() {
   const [users, setUsers] = useState([]);
+  const [instances, setInstances] = useState([]);
+  const [canGrantAll, setCanGrantAll] = useState(false);
   const [roles, setRoles] = useState([]);
   const [loading, setLoading] = useState(false);
   const [createModal, setCreateModal] = useState(false);
@@ -46,6 +68,8 @@ function UsersTab() {
         roleAPI.list(),
       ]);
       setUsers(usersRes.users || []);
+      setInstances(usersRes.assignable_instances || []);
+      setCanGrantAll(Boolean(usersRes.can_grant_all));
       setRoles(rolesRes.roles || []);
     } catch (e) {
       message.error('加载数据失败');
@@ -129,7 +153,14 @@ function UsersTab() {
         <Space size="small">
           <PermissionGuard code={Perm.USERS_MANAGE}>
             <Button size="small" icon={<EditOutlined />}
-              onClick={() => { setCurrentUser(record); editForm.setFieldsValue({ role: record.role, email: record.email }); setEditModal(true); }}>
+              onClick={() => {
+                setCurrentUser(record);
+                editForm.setFieldsValue({
+                  role: record.role, email: record.email, allowed_databases: record.allowed_databases || [],
+                  ...(canGrantAll ? { all_databases: record.all_databases } : {}),
+                });
+                setEditModal(true);
+              }}>
               编辑
             </Button>
           </PermissionGuard>
@@ -186,6 +217,7 @@ function UsersTab() {
               ))}
             </Select>
           </Form.Item>
+          <InstanceScopeFields instances={instances} canGrantAll={canGrantAll} />
         </Form>
       </Modal>
 
@@ -208,6 +240,7 @@ function UsersTab() {
               ))}
             </Select>
           </Form.Item>
+          <InstanceScopeFields instances={instances} canGrantAll={canGrantAll} />
         </Form>
       </Modal>
     </div>

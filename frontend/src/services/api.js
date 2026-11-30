@@ -516,6 +516,7 @@ export const topologyAPI = {
 
 export const reportAPI = {
   list: (params = {}) => api.get('/reports/', { params }),
+  preview: (id) => api.get(`/reports/${id}/preview/`, { responseType: 'blob' }),
   download: (id) => api.get(`/reports/${id}/download/`, { responseType: 'blob' }),
   generate: (data) => api.post('/reports/generate/', data),
 }

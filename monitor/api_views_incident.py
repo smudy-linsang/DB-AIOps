@@ -425,7 +425,7 @@ class PlaybookRunRollbackView(_BaseView):
         try:
             params = _normalize_params(
                 run.playbook.params_schema or {}, run.params or {}, run.incident.db_type)
-            conn = DbConnector.get_connection(run.incident.config)
+            conn = DbConnector.get_connection(run.incident.config, readonly=False)
             sr = list(run.step_results or [])
             _do_rollback(conn, run.incident.db_type, run.playbook, params, sr)
             run.step_results = sr  # 4NF: setter 已写入 PlaybookRunStepResult 子表

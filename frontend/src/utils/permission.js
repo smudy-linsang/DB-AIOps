@@ -68,6 +68,7 @@ export const Perm = {
 
   // 报表
   REPORTS_VIEW: 'reports.view',
+  REPORTS_EXPORT: 'reports.export',
   REPORTS_GENERATE: 'reports.generate',
 
   // 审计日志

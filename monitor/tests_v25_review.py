@@ -113,7 +113,7 @@ class CopilotSelectedConfigAndMemoryTests(TestCase):
         CopilotMemory.objects.create(
             config=self.other, locus_key='容量', title='他库秘密', content='OTHER_SECRET_MEMORY')
         self.user = make_user(
-            'selected-scope', RoleCode.DBA, [Perm.METRICS_VIEW],
+            'selected-scope', RoleCode.DBA, [Perm.METRICS_VIEW, Perm.SQL_MONITORING_VIEW],
             allowed_dbs=[self.mine.id])
         self.client = Client()
         login(self.client, self.user)
@@ -189,6 +189,7 @@ class LlmCredentialSecurityTests(TestCase):
             'https://model.bank.local/v1')
 
     @override_settings(
+        LLM_ENABLED=True, LLM_APPROVED_ROUTES=('test@generativelanguage.googleapis.com',),
         LLM_ALLOWED_ENDPOINT_HOSTS=('generativelanguage.googleapis.com',),
         LLM_PROXY_URL='')
     def test_gemini_key_is_sent_only_in_header(self):
@@ -203,7 +204,7 @@ class LlmCredentialSecurityTests(TestCase):
             api_key='gemini-secret',  # secret-scan: allow 测试夹具
             model='gemini-test')
         with patch('requests.post', return_value=response) as post:
-            provider.chat([{'role': 'user', 'content': 'ping'}], json_mode=False)
+            provider.chat([{'role': 'user', 'content': 'ping'}], scene='test', json_mode=False)
         url = post.call_args.args[0]
         headers = post.call_args.kwargs['headers']
         self.assertNotIn('gemini-secret', url)
@@ -249,6 +250,17 @@ class LlmRbacAndConfigTests(TestCase):
         self.assertTrue(credential.api_key.startswith('enc:'))
         self.assertEqual(credential.proxy_url, '')
 
+    def test_connection_probe_does_not_reuse_deployment_key_for_new_endpoint(self):
+        client = Client()
+        login(client, self.manager)
+        with patch('monitor.llm.providers.OpenAICompatProvider') as provider:
+            provider.return_value.chat.return_value.content = 'pong'
+            response = client.post('/api/v1/llm/test-connection/',
+                                   data={'llm_base_url': 'https://model.bank.local/other'},
+                                   content_type='application/json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(provider.call_args.kwargs['api_key'], '')
+
     @override_settings(LLM_ALLOWED_ENDPOINT_HOSTS=('api.deepseek.com',))
     def test_deepseek_credential_create_encrypts_and_redacts_audit_log(self):
         from monitor.models import AuditLog, LLMProviderCredential
@@ -279,7 +291,7 @@ class LlmRbacAndConfigTests(TestCase):
             description__contains='/api/v1/llm/credentials/').order_by('-id').first()
         self.assertIsNotNone(audit)
         self.assertNotIn(raw_key, audit.sql_command)
-        self.assertIn('"api_key": "******"', audit.sql_command)
+        self.assertEqual(audit.sql_command, '')
 
 
 @tag('unit')

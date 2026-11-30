@@ -110,7 +110,8 @@ class PerfBaseView(View):
                             json_dumps_params={'default': _json_default})
 
     def ok(self, data):
-        return self.json_response({'code': 'OK', 'data': data})
+        from monitor.collection_privacy import minimize_observation
+        return self.json_response({'code': 'OK', 'data': minimize_observation(data)})
 
     def err(self, code, message, status=400):
         return self.json_response({'code': code, 'message': message}, status=status)
@@ -126,13 +127,7 @@ class PerfBaseView(View):
         运维查一条 WARNING 就知道是"越权被拦"还是"实例真的不存在"。
         """
         user = getattr(getattr(self, '_request', None), 'user', None)
-        qs = DatabaseConfig.objects.filter(id=config_id)
-        allowed = None
-        if user is not None:
-            allowed = get_user_database_ids(user)
-            if allowed is not None:
-                qs = qs.filter(id__in=allowed)
-        cfg = qs.first()
+        cfg = DatabaseConfig.objects.visible_to(user).filter(id=config_id).first()
         if cfg is None:
             exists = DatabaseConfig.objects.filter(id=config_id).exists()
             logger.warning(
@@ -928,7 +923,7 @@ class SqlExplainAnalyzeView(PerfBaseView):
             config=cfg, action_type='EXECUTE_SQL', risk_level='low', status='executing',
             description=f"[性能中心] EXPLAIN ANALYZE digest={digest[:16]}"
                         + (f" set={set_name}" if set_name else ''),
-            sql_command=f"EXPLAIN ANALYZE {(sql_text or '')[:1800]}",
+            sql_command="EXPLAIN ANALYZE",
             executor=getattr(request.user, 'username', str(request.user)))
         try:
             result = sql_explain.run(cfg, sql_text, set_name=set_name, timeout_ms=timeout_ms)

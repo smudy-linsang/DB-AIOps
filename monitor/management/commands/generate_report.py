@@ -38,6 +38,10 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         report_type = options['type']
+        reports = self.generate(report_type, DatabaseConfig.objects.filter(is_active=True))
+        self.stdout.write(self.style.SUCCESS(f'已生成 {len(reports)} 份实例报表'))
+
+    def generate(self, report_type, configs):
         now = timezone.now()
 
         if report_type == 'daily':
@@ -53,29 +57,22 @@ class Command(BaseCommand):
             period_end = now.date()
             title = f"数据库巡检月报 - {period_end.strftime('%Y-%m')}"
 
-        # 收集数据
-        configs = DatabaseConfig.objects.filter(is_active=True)
-        html = self._generate_html(title, report_type, period_start, period_end, configs)
-
-        # 保存报表记录
-        report = ReportRecord.objects.create(
-            report_type=report_type,
-            title=title,
-            content_html=html,
-            period_start=period_start,
-            period_end=period_end,
-            recipients=[],
-            status='generated',
-        )
-
-        self.stdout.write(self.style.SUCCESS(
-            f"报表生成完成: {title} (id={report.id})"
-        ))
+        from django.db import transaction
+        reports = []
+        with transaction.atomic():
+            for cfg in configs.order_by('id'):
+                report_title = f"{title} · {cfg.name}"
+                html = self._generate_html(report_title, report_type, period_start, period_end, [cfg])
+                reports.append(ReportRecord.objects.create(
+                    config=cfg, report_type=report_type, title=report_title, content_html=html,
+                    period_start=period_start, period_end=period_end, status='generated'))
+        return reports
 
     def _generate_html(self, title, report_type, period_start, period_end, configs):
         """生成 HTML 报表内容"""
         # 统计数据
-        total_dbs = configs.count()
+        configs = list(configs)
+        total_dbs = len(configs)
         up_count = 0
         down_count = 0
 
@@ -108,7 +105,6 @@ class Command(BaseCommand):
             <tr>
                 <td>{_esc(config.name)}</td>
                 <td>{_esc(config.get_db_type_display())}</td>
-                <td>{_esc(config.host)}:{_esc(config.port)}</td>
                 <td style="color:{status_color};font-weight:bold">{_esc(status)}</td>
                 <td>{_esc(health_str)}</td>
                 <td>{active_alerts}</td>
@@ -117,11 +113,11 @@ class Command(BaseCommand):
 
         # 告警统计
         alert_stats = AlertLog.objects.filter(
-            create_time__date__gte=period_start,
+            config__in=configs, create_time__date__gte=period_start,
             create_time__date__lte=period_end,
         ).count()
         critical_alerts = AlertLog.objects.filter(
-            create_time__date__gte=period_start,
+            config__in=configs, create_time__date__gte=period_start,
             create_time__date__lte=period_end,
             severity='critical',
         ).count()
@@ -177,7 +173,7 @@ td {{ padding: 10px 12px; border-bottom: 1px solid #f0f0f0; }}
 <h2>数据库详情</h2>
 <table>
 <thead>
-<tr><th>名称</th><th>类型</th><th>地址</th><th>状态</th><th>健康评分</th><th>活跃告警</th><th>容量预测</th></tr>
+<tr><th>名称</th><th>类型</th><th>状态</th><th>健康评分</th><th>活跃告警</th><th>容量预测</th></tr>
 </thead>
 <tbody>
 {db_rows}

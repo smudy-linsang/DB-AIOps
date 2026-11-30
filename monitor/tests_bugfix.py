@@ -36,7 +36,8 @@ def make_role(code, perms):
 
 def make_user(username, role_code, perms=(), allowed_dbs=None):
     user = User.objects.create_user(username=username, password='Pw!23456')  # secret-scan: allow 测试夹具
-    profile = UserProfile.objects.create(user=user, role=make_role(role_code, perms))
+    profile = UserProfile.objects.create(user=user, role=make_role(role_code, perms),
+                                         all_databases=allowed_dbs is None)
     if allowed_dbs is not None:
         profile.allowed_databases = allowed_dbs
     return user

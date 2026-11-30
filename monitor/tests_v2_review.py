@@ -285,6 +285,7 @@ class PlaybookBootstrapTests(TestCase):
 
 
 @tag('unit')
+@override_settings(NOTIFICATION_APPROVED_CHANNELS=('email', 'dingtalk', 'wecom'))
 class WebhookSecurityTests(TestCase):
     def test_webhook_rejects_ssrf_and_plain_http(self):
         from monitor.notifications import _validated_webhook_url
@@ -381,7 +382,7 @@ class WebhookSecurityTests(TestCase):
         with mock.patch('monitor.notifications.send_mail', side_effect=failure), \
                 mock.patch('monitor.degrade.note') as note:
             self.assertFalse(send_email_alert('title', 'body'))
-        note.assert_called_once_with('notify.email', exc=failure)
+        note.assert_called_once_with('notify.email', reason='RuntimeError')
 
     def test_alert_aggregator_flushes_all_channels(self):
         from types import SimpleNamespace

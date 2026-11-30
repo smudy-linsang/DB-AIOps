@@ -126,7 +126,7 @@ class BankWorker:
     # ------------------------------------------------------------------ 连接
     def _connect(self):
         from monitor.db_connector import DbConnector
-        return DbConnector.get_connection(self.cfg)
+        return DbConnector.get_connection(self.cfg, readonly=False)
 
     def _ensure_conn(self):
         if self.conn is None:

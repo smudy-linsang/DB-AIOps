@@ -57,12 +57,12 @@ def collect_single_db(self, config_id):
         checker.check(config)
         return {'status': 'success', 'config_id': config_id}
     except Exception as exc:
-        logger.error(f"[Celery] 采集失败 config_id={config_id}: {exc}")
+        logger.error("[Celery] 采集失败 config_id=%s (%s)", config_id, type(exc).__name__)
         # 记录失败日志
         MonitorLog.objects.create(
             config=config,
             status='DOWN',
-            message=json.dumps({'error': str(exc)}, ensure_ascii=False)
+            message=json.dumps({'error': type(exc).__name__}, ensure_ascii=False)
         )
         raise self.retry(exc=exc)
 

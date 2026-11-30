@@ -12,11 +12,12 @@ DB-AIOps v2.0: 多大模型智能路由调度引擎 (LLM Smart Router & High-Ava
 import time
 import logging
 from datetime import timedelta
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 from django.conf import settings
 from django.utils import timezone
 from monitor.models import LLMProviderCredential, LLMSceneRoutingRule
-from monitor.llm.providers import OpenAICompatProvider, ChatResult, LLMError, LLMTimeout, LLMUnavailable
+from monitor.llm.providers import OpenAICompatProvider, ChatResult, LLMError
+from monitor.llm.security import LLMEndpointValidationError, require_approved_route
 
 logger = logging.getLogger("monitor.llm.router")
 
@@ -47,14 +48,6 @@ class LLMRouterEngine:
                     candidates.append(fb)
                     seen_ids.add(fb.id)
 
-        # 若场景未配置特定凭据，则回退读取全局启用的所有凭据 (按优先级与权重排序)
-        if not candidates:
-            all_active = LLMProviderCredential.objects.filter(is_active=True).order_by('priority', '-weight')
-            for c in all_active:
-                if c.id not in seen_ids:
-                    candidates.append(c)
-                    seen_ids.add(c.id)
-
         return candidates
 
     @classmethod
@@ -63,6 +56,8 @@ class LLMRouterEngine:
         """
         统一入口：带场景路由、健康检测、429 智能避让与 Failover 容灾降级的 Chat Completions
         """
+        if not getattr(settings, 'LLM_ENABLED', False):
+            raise LLMAllProvidersExhausted('模型出站已停用')
         # 1. 查找场景超参定义
         rule = (LLMSceneRoutingRule.objects.filter(scene_code=scene).first()
                 or LLMSceneRoutingRule.objects.filter(scene_code='global_default').first())
@@ -89,6 +84,11 @@ class LLMRouterEngine:
                 })
                 continue
 
+            try:
+                require_approved_route(scene, cred.base_url)
+            except LLMEndpointValidationError:
+                failover_traces.append({'provider': cred.name, 'status': 'skipped', 'reason': '未获出站授权'})
+                continue
             t0 = time.time()
             try:
                 provider = OpenAICompatProvider(
@@ -151,38 +151,6 @@ class LLMRouterEngine:
                     "[LLMRouter] 凭据 %s (%s) 调用异常，触发故障转移: %s",
                     cred.name, cred.model_name, exc
                 )
-
-        # 4. 如果数据库凭据链全部失败，尝试使用系统默认 settings (若存在)
-        default_base = getattr(settings, 'LLM_BASE_URL', '')
-        default_key = getattr(settings, 'LLM_API_KEY', '')
-        default_model = getattr(settings, 'LLM_MODEL', '')
-        if default_base and getattr(settings, 'LLM_ENABLED', False):
-            try:
-                t0 = time.time()
-                provider = OpenAICompatProvider(
-                    base_url=default_base,
-                    api_key=default_key,
-                    model=default_model,
-                    timeout=timeout_sec
-                )
-                res = provider.chat(messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode, scene=scene)
-                latency_ms = int((time.time() - t0) * 1000)
-                return {
-                    'content': res.content,
-                    'model': res.model or default_model,
-                    'provider_name': 'SystemDefaultSettings',
-                    'provider_type': 'system',
-                    'latency_ms': latency_ms,
-                    'failover_traces': failover_traces,
-                    'source': 'llm_router'
-                }
-            except Exception as e:
-                failover_traces.append({
-                    'provider': 'SystemDefaultSettings',
-                    'model': default_model,
-                    'status': 'failed',
-                    'error': str(e)[:160]
-                })
 
         raise LLMAllProvidersExhausted(
             f"所有候选大模型凭据均尝试失败，全链路熔断轨迹: {failover_traces}"

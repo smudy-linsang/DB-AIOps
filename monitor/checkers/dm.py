@@ -8,21 +8,12 @@ SQL统计、缓冲池、事务统计、复制集群、DW集群、DSC集群、配
 对象统计、数据字典、会话按状态统计、高可用状态汇总、配置参数扩展。
 """
 
-import dmPython
+import dmPython  # noqa: F401  可选检测器注册时检测授权驱动
 from monitor.checkers.base import BaseDBChecker
 
 
 class DamengChecker(BaseDBChecker):
     """达梦数据库 (DM8) 监控检查器"""
-
-    def get_connection(self, config):
-        """达梦 dmPython 连接"""
-        return dmPython.connect(
-            user=config.username,
-            password=config.get_password(),
-            server=config.host,
-            port=config.port,
-        )
 
     def collect_metrics(self, config, conn):
         cur = conn.cursor()

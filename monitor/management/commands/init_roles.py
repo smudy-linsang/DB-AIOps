@@ -77,10 +77,10 @@ class Command(BaseCommand):
         from monitor.models import UserProfile
 
         try:
-            admin_user = User.objects.get(username='admin')
+            admin_user = User.objects.get(username='admin', is_superuser=True)
             profile, created = UserProfile.objects.get_or_create(
                 user=admin_user,
-                defaults={'role': None}
+                defaults={'role': None, 'all_databases': True}
             )
 
             if profile.role is None or profile.role.code != 'super_admin':

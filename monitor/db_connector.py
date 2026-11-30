@@ -14,9 +14,11 @@ Author: DB-AIOps Team
 """
 
 import logging
+import ssl
+from contextlib import closing
 from typing import Any, Optional
 
-from django.conf import settings
+from monitor import appconf
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +31,6 @@ DEFAULT_STATEMENT_TIMEOUT_MS = 5000
 def _stmt_timeout_ms(override=None) -> int:
     if override:
         return int(override)
-    from monitor import appconf
     return appconf.get('TARGET_DB_STATEMENT_TIMEOUT_MS')
 
 
@@ -38,12 +39,38 @@ class DbConnectionError(Exception):
     pass
 
 
+def _connection_profile(config, readonly):
+    from monitor.models import DatabaseConfig
+    pairs = [pair.split(':') for pair in appconf.get('TARGET_DB_OPERATOR_PROFILES')]
+    if any(len(pair) != 2 or not all(v.isdecimal() for v in pair) for pair in pairs):
+        raise DbConnectionError('实例处置凭据映射格式无效')
+    bindings = dict(pairs)
+    if len(bindings) != len(pairs):
+        raise DbConnectionError('实例处置凭据映射重复')
+    instance_id = str(getattr(config, 'pk', ''))
+    if instance_id in bindings.values():
+        raise DbConnectionError('处置凭据仅能由已绑定实例的执行流程使用')
+    if readonly:
+        return config
+    operator_id = bindings.get(instance_id)
+    if not operator_id:
+        if appconf.get('IS_PRODUCTION'):
+            raise DbConnectionError('缺少该实例的独立处置凭据')
+        return config
+    operator = DatabaseConfig.objects.filter(pk=operator_id, is_active=False).first()
+    if (not operator or any(getattr(operator, name) != getattr(config, name)
+                            for name in ('db_type', 'host', 'port', 'service_name'))
+            or operator.username.casefold() == config.username.casefold()):
+        raise DbConnectionError('处置凭据未隔离或绑定目标不一致')
+    return operator
+
+
 class DbConnector:
     """数据库连接器"""
 
     @staticmethod
     def get_connection(config, statement_timeout_ms: Optional[int] = None,
-                       readonly: bool = False) -> Any:
+                       readonly: bool = True) -> Any:
         """
         根据数据库配置获取连接
 
@@ -61,19 +88,31 @@ class DbConnector:
         db_type = config.db_type.lower() if hasattr(config, 'db_type') else config.get('db_type', '').lower()
         timeout_ms = _stmt_timeout_ms(statement_timeout_ms)
 
-        if db_type == 'oracle':
-            return DbConnector._connect_oracle(config, timeout_ms)
-        elif db_type in ['mysql', 'gbase', 'tdsql']:
-            return DbConnector._connect_mysql(config, timeout_ms)
-        elif db_type in ['pgsql', 'postgresql']:
-            return DbConnector._connect_postgresql(config, timeout_ms, readonly)
-        elif db_type == 'dm':
-            return DbConnector._connect_dm(config, timeout_ms)
-        else:
-            raise DbConnectionError(f"不支持的数据库类型: {db_type}")
+        profile = _connection_profile(config, readonly)
+        tls = appconf.get('TARGET_DB_TLS_REQUIRED')
+        # DM native TLS negotiation is server-selected. In strict mode the driver must
+        # reach a loopback-only, per-instance gateway whose upstream verifies the peer.
+        if tls and db_type == 'dm':
+            gateway = f"{getattr(config, 'pk', '')}:{config.port}"
+            if config.host not in ('127.0.0.1', '::1') or gateway not in appconf.get('TARGET_DM_TLS_GATEWAYS'):
+                raise DbConnectionError('达梦生产连接需要绑定到本机经批准的双向 TLS 转发器')
+        try:
+            if db_type == 'oracle':
+                return DbConnector._connect_oracle(profile, timeout_ms, readonly, tls)
+            if db_type in ('mysql', 'gbase', 'tdsql'):
+                return DbConnector._connect_mysql(profile, timeout_ms, readonly, tls)
+            if db_type in ('pgsql', 'postgresql'):
+                return DbConnector._connect_postgresql(profile, timeout_ms, readonly, tls)
+            if db_type == 'dm':
+                return DbConnector._connect_dm(profile, timeout_ms, readonly)
+            raise DbConnectionError("不支持的数据库类型")
+        except DbConnectionError:
+            raise
+        except Exception as exc:
+            raise DbConnectionError(f"目标数据库连接失败 ({type(exc).__name__})") from None
 
     @staticmethod
-    def _connect_oracle(config, timeout_ms: int = DEFAULT_STATEMENT_TIMEOUT_MS) -> Any:
+    def _connect_oracle(config, timeout_ms, readonly, tls) -> Any:
         """连接 Oracle 数据库"""
         try:
             import oracledb
@@ -87,25 +126,29 @@ class DbConnector:
             # 确定端口
             port = getattr(config, 'port', 1521) or 1521
 
-            conn = oracledb.connect(
-                user=config.username,
-                password=password,
-                dsn=f"{config.host}:{port}/{service_name}"
-            )
-            # 驱动级调用超时(毫秒)：单条语句超时即抛错，不再拖住调用线程
+            options = {'host': config.host, 'port': port, 'service_name': service_name,
+                       'protocol': 'tcps' if tls else 'tcp'}
+            if tls:
+                options.update(ssl_server_dn_match=True, ssl_context=ssl.create_default_context(
+                    cafile=appconf.get('TARGET_DB_CA_FILE') or None))
+            conn = oracledb.connect(user=config.username, password=password,
+                                    params=oracledb.ConnectParams(**options))
             try:
                 conn.call_timeout = int(timeout_ms)
-            except Exception as e:
-                logger.debug(f"Oracle 设置 call_timeout 失败(驱动版本较老): {e}")
-            logger.info(f"Oracle 连接成功: {config.host}")
+                if readonly:
+                    with closing(conn.cursor()) as cur:
+                        cur.execute('SET TRANSACTION READ ONLY')
+            except Exception:
+                conn.close()
+                raise
             return conn
         except ImportError:
             raise DbConnectionError("需要安装 oracledb 库: pip install oracledb")
         except Exception as e:
-            raise DbConnectionError(f"Oracle 连接失败: {str(e)}")
+            raise DbConnectionError(f"Oracle 连接失败 ({type(e).__name__})") from None
     
     @staticmethod
-    def _connect_mysql(config, timeout_ms: int = DEFAULT_STATEMENT_TIMEOUT_MS) -> Any:
+    def _connect_mysql(config, timeout_ms, readonly, tls) -> Any:
         """连接 MySQL 系列数据库 (MySQL/GBase/TDSQL)
 
         6A-02: gbase/tdsql 走 pymysql; TDSQL 经 proxy 走广域网, 超时放宽;
@@ -121,7 +164,7 @@ class DbConnector:
                    else config.get('db_type', '').lower())
         password = config.get_password() if hasattr(config, 'get_password') else config.get('password', '')
         port = getattr(config, 'port', 3306) or 3306
-        database = getattr(config, 'service_name', None) or None
+        database = getattr(config, 'service_name', None) or ('gbase' if db_type == 'gbase' else None)
         connect_timeout = 15 if db_type == 'tdsql' else 10
         # socket 读超时留出语句超时之上的余量，让服务端超时先生效（错误信息更准确）
         read_timeout = max(10, int(timeout_ms) // 1000 + 5)
@@ -129,6 +172,7 @@ class DbConnector:
         retries = 5 if db_type == 'tdsql' else 1
 
         last_err = None
+        tls_options = {'ssl': ssl.create_default_context(cafile=appconf.get('TARGET_DB_CA_FILE') or None)} if tls else {}
         for attempt in range(retries):
             try:
                 conn = pymysql.connect(
@@ -139,17 +183,24 @@ class DbConnector:
                     database=database,
                     charset='utf8mb4',
                     connect_timeout=connect_timeout,
-                    read_timeout=read_timeout,
+                    read_timeout=max(30, read_timeout) if db_type == 'tdsql' else read_timeout,
+                    **tls_options,
                     cursorclass=pymysql.cursors.DictCursor,
                 )
-                DbConnector._apply_mysql_session_limits(conn, timeout_ms)
-                logger.info(f"{db_type or 'mysql'} 连接成功: {config.host}:{port}")
+                try:
+                    DbConnector._apply_mysql_session_limits(conn, timeout_ms)
+                    if readonly:
+                        with closing(conn.cursor()) as cur:
+                            cur.execute('SET SESSION TRANSACTION READ ONLY')
+                except Exception:
+                    conn.close()
+                    raise
                 return conn
             except Exception as e:
                 last_err = e
                 if attempt < retries - 1:
                     _time.sleep(2)
-        raise DbConnectionError(f"MySQL 连接失败: {str(last_err)}")
+        raise DbConnectionError(f"MySQL 连接失败 ({type(last_err).__name__})") from None
 
     @staticmethod
     def _apply_mysql_session_limits(conn, timeout_ms: int) -> None:
@@ -189,8 +240,7 @@ class DbConnector:
             logger.debug("MySQL 语句超时已生效: %s", applied)
 
     @staticmethod
-    def _connect_postgresql(config, timeout_ms: int = DEFAULT_STATEMENT_TIMEOUT_MS,
-                            readonly: bool = False) -> Any:
+    def _connect_postgresql(config, timeout_ms, readonly, tls) -> Any:
         """连接 PostgreSQL 数据库
 
         BUG-110: psycopg2 默认 autocommit=False，第一条 SELECT 就隐式 BEGIN。
@@ -211,6 +261,9 @@ class DbConnector:
             # 确定端口
             port = getattr(config, 'port', 5432) or 5432
 
+            tls_options = {'sslmode': 'verify-full'} if tls else {}
+            if tls and appconf.get('TARGET_DB_CA_FILE'):
+                tls_options['sslrootcert'] = appconf.get('TARGET_DB_CA_FILE')
             conn = psycopg2.connect(
                 host=config.host,
                 port=int(port),
@@ -218,54 +271,47 @@ class DbConnector:
                 password=password,
                 database=database,
                 connect_timeout=10,
-                options=f'-c statement_timeout={int(timeout_ms)}',
+                options=f'-c statement_timeout={int(timeout_ms)}', **tls_options,
             )
-            conn.autocommit = True
-            if readonly:
-                try:
+            try:
+                conn.autocommit = True
+                if readonly:
                     conn.set_session(readonly=True, autocommit=True)
-                except Exception as e:
-                    logger.debug(f"PostgreSQL 设置只读会话失败: {e}")
-            logger.info(f"PostgreSQL 连接成功: {config.host}:{port}")
+            except Exception:
+                conn.close()
+                raise
             return conn
         except ImportError:
             raise DbConnectionError("需要安装 psycopg2 库: pip install psycopg2-binary")
         except Exception as e:
-            raise DbConnectionError(f"PostgreSQL 连接失败: {str(e)}")
+            raise DbConnectionError(f"PostgreSQL 连接失败 ({type(e).__name__})") from None
 
     @staticmethod
-    def _connect_dm(config, timeout_ms: int = DEFAULT_STATEMENT_TIMEOUT_MS) -> Any:
-        """连接达梦数据库"""
+    def _connect_dm(config, timeout_ms, readonly):
         try:
+            import dmPython
+        except ImportError:
+            # Preserve the ODBC installation option for sites without dmPython.
             import pyodbc
-
-            # 获取密码
-            password = config.get_password() if hasattr(config, 'get_password') else config.get('password', '')
-
-            # 确定端口
-            port = getattr(config, 'port', 5236) or 5236
-
-            # 构建 ODBC 连接字符串
-            conn_str = (
-                f"DRIVER={{DM8 ODBC DRIVER}};"
-                f"SERVER={config.host}:{port};"
-                f"UID={config.username};"
-                f"PWD={password};"
-            )
-
-            conn = pyodbc.connect(conn_str, timeout=10)
-            # pyodbc 的 timeout 属性是查询超时(秒)，0 表示不限
+            def quoted(value):
+                return '{' + str(value).replace('}', '}}') + '}'
+            endpoint = f'{config.host}:{int(config.port)}'
+            conn_str = (f'DRIVER={{DM8 ODBC DRIVER}};SERVER={quoted(endpoint)};'
+                        f'UID={quoted(config.username)};'
+                        f'PWD={quoted(config.get_password())};')
+            conn = pyodbc.connect(conn_str, timeout=10, readonly=readonly)
             try:
                 conn.timeout = max(1, int(timeout_ms) // 1000)
-            except Exception as e:
-                logger.debug(f"达梦设置查询超时失败: {e}")
-            logger.info(f"达梦连接成功: {config.host}:{port}")
+            except Exception:
+                conn.close()
+                raise
             return conn
-        except ImportError:
-            raise DbConnectionError("需要安装 pyodbc 库: pip install pyodbc")
-        except Exception as e:
-            raise DbConnectionError(f"达梦连接失败: {str(e)}")
-    
+        options = {'login_timeout': 10000, 'connection_timeout': max(1, int(timeout_ms) // 1000)}
+        if readonly:
+            options['access_mode'] = dmPython.DSQL_MODE_READ_ONLY
+        return dmPython.connect(user=config.username, password=config.get_password(),
+                                server=config.host, port=config.port, **options)
+
     @staticmethod
     def close_connection(conn) -> None:
         """关闭数据库连接"""
@@ -273,7 +319,7 @@ class DbConnector:
             try:
                 conn.close()
             except Exception as e:
-                logger.warning(f"关闭连接时出错: {str(e)}")
+                logger.warning("关闭连接失败 (%s)", type(e).__name__)
     
     @staticmethod
     def _first_column(row):
@@ -350,7 +396,7 @@ class DbConnector:
 # 便捷函数
 def get_db_connection(config, statement_timeout_ms=None) -> Any:
     """获取数据库连接的便捷函数"""
-    return DbConnector.get_connection(config, statement_timeout_ms)
+    return DbConnector.get_connection(config, statement_timeout_ms, readonly=False)
 
 
 def test_db_connection(config) -> dict:

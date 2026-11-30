@@ -295,6 +295,8 @@ class Command(BaseCommand):
     def process_result(self, config, current_status, data):
         """统一结果处理和告警逻辑（v3.0：Phase 2 智能引擎集成）"""
 
+        from monitor.collection_privacy import minimize_observation
+        data = minimize_observation(data)
         # 计数器型指标先算增量, 使其进入 MonitorLog 供检测/验证使用
         if current_status == 'UP':
             self._compute_counter_deltas(config, data)
@@ -1135,8 +1137,8 @@ class Command(BaseCommand):
         for l in locks:
             msg += (
                 f"--------------------------------\n"
-                f"凶手 (Blocker): {l.get('blocker_user', 'N/A')} ({l.get('blocker_id', 'N/A')})\n"
-                f"受害 (Waiter) : {l.get('waiter_user', 'N/A')} ({l.get('waiter_id', 'N/A')})\n"
+                f"阻塞会话: {l.get('blocker_id', 'N/A')}\n"
+                f"等待会话: {l.get('waiter_id', 'N/A')}\n"
                 f"已阻塞时   : {l.get('seconds', 0)} 秒\n"
             )
         msg += "--------------------------------\n注意：时长仍在增加，请DBA立即检查！"
@@ -1146,15 +1148,8 @@ class Command(BaseCommand):
         """统一告警出口：邮件 + 钉钉（如已配置）"""
         from monitor.notifications import send_email_alert, send_dingtalk_alert
 
-        full_body = (
-            f"数据库：{config.name}\n"
-            f"地址：{config.host}:{config.port}\n"
-            f"类型：{config.get_db_type_display()}\n"
-            f"时间：{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-            f"\n{body}"
-        )
-        send_email_alert(title, full_body)
-        send_dingtalk_alert(title, full_body)
+        send_email_alert(title, body)
+        send_dingtalk_alert(title, body)
 
     # 保留旧名称兼容性
     def send_alert_email(self, config, title_prefix, error_msg):

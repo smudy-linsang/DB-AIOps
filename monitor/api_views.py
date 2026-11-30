@@ -45,6 +45,9 @@ from . import degrade
 logger = logging.getLogger(__name__)
 
 
+from monitor.collection_privacy import minimize_observation
+
+
 class JSONResponseMixin:
     """JSON 响应混入类"""
     
@@ -652,7 +655,7 @@ class DatabaseStatusView(JSONResponseMixin, View):
                             'config_id': config_id,
                             'status': row[1],
                             'collected_at': row[0].isoformat(),
-                            'metrics': raw_data,
+                            'metrics': minimize_observation(raw_data),
                             'health_score': health_score,
                             'health_grade': health_grade,
                             'source': 'timescaledb'
@@ -718,8 +721,8 @@ class DatabaseStatusView(JSONResponseMixin, View):
             'config_id': config_id,
             'status': latest.status,
             'collected_at': latest.create_time.isoformat(),
-            'message': latest.message,
-            'metrics': metrics,
+            'message': json.dumps(minimize_observation(metrics), ensure_ascii=False),
+            'metrics': minimize_observation(metrics),
             'health_score': health_score,
             'health_grade': health_grade,
             'source': 'orm'
@@ -1330,6 +1333,7 @@ class AuditLogListView(JSONResponseMixin, View):
     
     @method_decorator(csrf_exempt)
     @method_decorator(require_auth)
+    @method_decorator(require_any_permission([Perm.TICKETS_VIEW, Perm.AUDIT_LOGS_VIEW]))
     def dispatch(self, *args, **kwargs):
         return super().dispatch(*args, **kwargs)
     
@@ -1358,6 +1362,8 @@ class AuditLogListView(JSONResponseMixin, View):
                 incident__incident_id=incident_id,
                 config__in=DatabaseConfig.objects.visible_to(request.user),
             )
+        if not has_permission(request.user, Perm.AUDIT_LOGS_VIEW):
+            queryset = queryset.exclude(action_type__startswith='API_')
         if status:
             queryset = queryset.filter(status=status)
         if risk_level:
@@ -1375,11 +1381,12 @@ class AuditLogListView(JSONResponseMixin, View):
         for log in queryset:
             result.append({
                 'id': log.id,
-                'config_id': log.config_id,
+                'config_id': log.config_id or log.original_config_id,
                 'action_type': log.action_type,
                 'risk_level': log.risk_level,
                 'description': log.description,
-                'sql_command': log.sql_command,
+                'sql_command': '' if log.action_type.startswith('API_') else log.sql_command,
+                'access_result': log.access_result,
                 'status': log.status,
                 'approver': log.approver,
                 'approve_time': log.approve_time.isoformat() if log.approve_time else None,
@@ -1410,7 +1417,7 @@ class AuditLogApproveView(JSONResponseMixin, View):
         审批通过
         """
         try:
-            audit_log = AuditLog.objects.get(id=audit_id)
+            audit_log = AuditLog.objects.filter(config__isnull=False).exclude(action_type__startswith='API_').get(id=audit_id)
         except AuditLog.DoesNotExist:
             return self.error_response('Audit log not found', 404)
         
@@ -1461,7 +1468,7 @@ class AuditLogRejectView(JSONResponseMixin, View):
         拒绝工单
         """
         try:
-            audit_log = AuditLog.objects.get(id=audit_id)
+            audit_log = AuditLog.objects.filter(config__isnull=False).exclude(action_type__startswith='API_').get(id=audit_id)
         except AuditLog.DoesNotExist:
             return self.error_response('Audit log not found', 404)
         
@@ -1515,7 +1522,7 @@ class AuditLogExecuteView(JSONResponseMixin, View):
 
         try:
             # 1. 获取审计记录（先做一次无锁读，用于 RBAC 与 404 判断）
-            audit_log = AuditLog.objects.get(id=audit_id)
+            audit_log = AuditLog.objects.filter(config__isnull=False).exclude(action_type__startswith='API_').get(id=audit_id)
         except AuditLog.DoesNotExist:
             return self.error_response('Audit log not found', 404)
 
@@ -1621,7 +1628,7 @@ class AuditLogExecuteDryRunView(JSONResponseMixin, View):
         from monitor.db_connector import get_db_connection, close_db_connection
         
         try:
-            audit_log = AuditLog.objects.get(id=audit_id)
+            audit_log = AuditLog.objects.filter(config__isnull=False).exclude(action_type__startswith='API_').get(id=audit_id)
         except AuditLog.DoesNotExist:
             return self.error_response('Audit log not found', 404)
         
@@ -1729,6 +1736,29 @@ class AuditLogExecuteDryRunView(JSONResponseMixin, View):
 # 用户管理 API (Phase 3.6 扩展)
 # =============================================================================
 
+def _validate_delegated_scope(request, data):
+    if 'all_databases' in data and type(data['all_databases']) is not bool:
+        return False
+    if data.get('all_databases') is True and get_user_database_ids(request.user) is not None:
+        return False
+    if 'allowed_databases' not in data:
+        return True
+    ids = data['allowed_databases']
+    if not isinstance(ids, list) or any(type(i) is not int or i <= 0 for i in ids):
+        return False
+    return len(ids) == DatabaseConfig.objects.visible_to(request.user).filter(pk__in=ids).count()
+
+
+def _can_delegate_role(actor, role):
+    if is_super_admin(actor):
+        return True
+    if role is None:
+        return True
+    granted = set(get_user_permissions(actor))
+    return role.code != 'super_admin' and granted.issuperset(
+        role.permissions.values_list('permission_code', flat=True))
+
+
 class UserListView(JSONResponseMixin, View):
     """用户列表 API"""
 
@@ -1744,7 +1774,9 @@ class UserListView(JSONResponseMixin, View):
         获取用户列表
         """
         from .models import Role as RoleModel
-        users = User.objects.all().order_by('-date_joined')
+        users = User.objects.select_related('profile__role').order_by('-date_joined')
+        managed_ids = get_user_database_ids(request.user)
+        can_manage = has_permission(request.user, Perm.USERS_MANAGE)
 
         result = []
         for user in users:
@@ -1753,6 +1785,8 @@ class UserListView(JSONResponseMixin, View):
                 role_code = profile.role.code if profile.role else None
                 role_name = profile.role.name if profile.role else '无角色'
                 allowed_dbs = profile.allowed_databases
+                if managed_ids is not None:
+                    allowed_dbs = [pk for pk in allowed_dbs if pk in managed_ids]
             except Exception:
                 role_code = None
                 role_name = '无角色'
@@ -1767,15 +1801,21 @@ class UserListView(JSONResponseMixin, View):
                 'role': role_code,
                 'role_name': role_name,
                 'allowed_databases': allowed_dbs,
+                'all_databases': getattr(getattr(user, 'profile', None), 'all_databases', False),
                 'date_joined': user.date_joined.isoformat() if user.date_joined else None,
                 'last_login': user.last_login.isoformat() if user.last_login else None
             })
 
         return self.json_response({
             'total': len(result),
+            'assignable_instances': list(DatabaseConfig.objects.visible_to(request.user).order_by('name')
+                                         .values('id', 'name')) if can_manage else [],
+            'can_grant_all': can_manage and is_super_admin(request.user) and managed_ids is None,
             'users': result
         })
 
+    @method_decorator(require_permission(Perm.USERS_MANAGE))
+    @transaction.atomic
     def post(self, request):
         """
         POST /api/v1/users/
@@ -1794,6 +1834,11 @@ class UserListView(JSONResponseMixin, View):
         email = data.get('email', '').strip()
         role_code = data.get('role', 'readonly')
         allowed_databases = data.get('allowed_databases', [])
+        if not _validate_delegated_scope(request, data):
+            return self.error_response('实例授权无效或超出管理范围', 400)
+        if data.get('all_databases') is True or role_code == 'super_admin':
+            if not is_super_admin(request.user):
+                return self.error_response('全局授权需要超级管理员', 403)
 
         # 验证
         if not username:
@@ -1809,6 +1854,9 @@ class UserListView(JSONResponseMixin, View):
         except RoleModel.DoesNotExist:
             return self.error_response(f'Role "{role_code}" not found', 400)
 
+        if not _can_delegate_role(request.user, role_obj):
+            return self.error_response('角色权限超出管理范围', 403)
+
         # 创建用户
         user = User.objects.create_user(
             username=username,
@@ -1817,7 +1865,7 @@ class UserListView(JSONResponseMixin, View):
         )
 
         # 创建用户配置（4NF: allowed_databases 经兼容属性写入子表）
-        profile = UserProfile.objects.create(user=user, role=role_obj)
+        profile = UserProfile.objects.create(user=user, role=role_obj, all_databases=data.get('all_databases') is True)
         if allowed_databases is not None:
             profile.allowed_databases = allowed_databases
 
@@ -1852,7 +1900,8 @@ class UserDetailView(JSONResponseMixin, View):
             profile = user.profile
             role_code = profile.role.code if profile.role else None
             role_name = profile.role.name if profile.role else '无角色'
-            allowed_dbs = profile.allowed_databases
+            managed_ids = get_user_database_ids(request.user)
+            allowed_dbs = [pk for pk in profile.allowed_databases if managed_ids is None or pk in managed_ids]
         except Exception:
             role_code = None
             role_name = '无角色'
@@ -1867,10 +1916,12 @@ class UserDetailView(JSONResponseMixin, View):
             'role': role_code,
             'role_name': role_name,
             'allowed_databases': allowed_dbs,
+            'all_databases': getattr(getattr(user, 'profile', None), 'all_databases', False),
             'date_joined': user.date_joined.isoformat() if user.date_joined else None,
             'last_login': user.last_login.isoformat() if user.last_login else None
         })
 
+    @transaction.atomic
     def put(self, request, user_id: int):
         """
         PUT /api/v1/users/{id}/
@@ -1880,7 +1931,7 @@ class UserDetailView(JSONResponseMixin, View):
         import json
 
         try:
-            user = User.objects.get(id=user_id)
+            user = User.objects.select_for_update().get(id=user_id)
         except User.DoesNotExist:
             return self.error_response('User not found', 404)
 
@@ -1888,6 +1939,25 @@ class UserDetailView(JSONResponseMixin, View):
             data = json.loads(request.body)
         except Exception:
             return self.error_response('Invalid JSON body', 400)
+
+        if not _validate_delegated_scope(request, data):
+            return self.error_response('实例授权无效或超出管理范围', 400)
+        if ('all_databases' in data or is_super_admin(user) or data.get('role') == 'super_admin') and not is_super_admin(request.user):
+            return self.error_response('全局授权需要超级管理员', 403)
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        managed_ids = get_user_database_ids(request.user)
+        if managed_ids is not None and (profile.all_databases or
+                                        not set(profile.allowed_databases).issubset(managed_ids)):
+            return self.error_response('该账号的实例授权超出管理范围', 403)
+        if (user.is_superuser and not is_super_admin(request.user)) or not _can_delegate_role(request.user, profile.role):
+            return self.error_response('该账号的权限超出管理范围', 403)
+        if 'role' in data:
+            role = RoleModel.objects.filter(code=data['role']).first()
+            if role is None:
+                return self.error_response('角色不存在', 400)
+            if not _can_delegate_role(request.user, role):
+                return self.error_response('角色权限超出管理范围', 403)
+            profile.role = role
 
         # 更新字段
         if 'email' in data:
@@ -1898,13 +1968,8 @@ class UserDetailView(JSONResponseMixin, View):
         user.save()
 
         # 更新用户配置
-        profile, _ = UserProfile.objects.get_or_create(user=user)
-        if 'role' in data:
-            try:
-                role_obj = RoleModel.objects.get(code=data['role'])
-                profile.role = role_obj
-            except RoleModel.DoesNotExist:
-                pass
+        if 'all_databases' in data:
+            profile.all_databases = data['all_databases'] is True
         if 'allowed_databases' in data:
             profile.allowed_databases = data['allowed_databases']
         profile.save()
@@ -1992,6 +2057,7 @@ class CurrentUserView(JSONResponseMixin, View):
             'permissions': menu_perms['permissions'],
             'menus': menu_perms['menus'],
             'allowed_databases': allowed_dbs,
+            'all_databases': get_user_database_ids(user) is None,
             'date_joined': user.date_joined.isoformat() if user.date_joined else None,
             'last_login': user.last_login.isoformat() if user.last_login else None
         })
@@ -3060,7 +3126,7 @@ class DatabaseSlowQueriesView(JSONResponseMixin, View):
             meta = getattr(engine, 'last_meta', {}) or {}
 
             return self.success_response({
-                'slow_queries': slow_queries[:limit],
+                'slow_queries': minimize_observation(slow_queries[:limit]),
                 'total_count': len(slow_queries),
                 'slow_count': sum(1 for q in slow_queries if q.get('is_slow')),
                 'db_type': config.db_type,
@@ -3136,10 +3202,10 @@ class DatabaseSQLTextSearchView(JSONResponseMixin, View):
         try:
             engine = SlowQueryEngine(config)
             slow_queries = engine.collect_slow_queries_from_db(time_range=time_range, limit=limit)
-            filtered = [q for q in slow_queries if keyword.lower() in (q.get('query', '') or '').lower()]
+            filtered = [q for q in slow_queries if keyword.lower() in str(q.get('digest') or '').lower()]
 
             return self.success_response({
-                'slow_queries': filtered[:limit],
+                'slow_queries': minimize_observation(filtered[:limit]),
                 'total_count': len(filtered),
                 'keyword': keyword,
             })
@@ -3437,7 +3503,7 @@ class DatabasePerformanceHubView(JSONResponseMixin, View):
         latest = MonitorLog.objects.filter(config=config).order_by('-create_time').first()
         if latest:
             try:
-                result['metrics'] = json.loads(latest.message)
+                result['metrics'] = minimize_observation(json.loads(latest.message))
                 result['status'] = latest.status
             except Exception:
                 result['metrics'] = {}
@@ -3479,7 +3545,7 @@ class DatabaseMetricsHistoryView(JSONResponseMixin, View):
             history = []
             for log in qs:
                 try:
-                    msg = json.loads(log.message)
+                    msg = minimize_observation(json.loads(log.message))
                     if metric_key and metric_key in msg:
                         history.append({'time': log.create_time.isoformat(), 'value': msg[metric_key]})
                 except Exception:
@@ -3953,38 +4019,51 @@ class ReportListView(JSONResponseMixin, View):
 
     @method_decorator(csrf_exempt)
     @method_decorator(require_auth)
+    @method_decorator(require_permission(Perm.REPORTS_VIEW))
     def dispatch(self, *args, **kwargs):
         return super().dispatch(*args, **kwargs)
 
     def get(self, request):
         report_type = request.GET.get('report_type')
-        queryset = ReportRecord.objects.all()
+        queryset = ReportRecord.objects.filter(config__in=DatabaseConfig.objects.visible_to(request.user))
         if report_type:
             queryset = queryset.filter(report_type=report_type)
         reports = queryset[:50]
         data = [{'id': r.id, 'report_type': r.report_type, 'title': r.title,
-                 'content_html': r.content_html,
+                 'config_id': r.config_id,
                  'period_start': str(r.period_start), 'period_end': str(r.period_end),
-                 'recipients': r.recipients,
                  'status': r.status, 'created_at': r.created_at.isoformat()}
                 for r in reports]
         return self.json_response({'reports': data})
 
 
-class ReportDownloadView(JSONResponseMixin, View):
-    """报表下载 API"""
+class ReportPreviewView(JSONResponseMixin, View):
+    """每次阅读都验证当前范围并标记阅读账号和时间。"""
 
     @method_decorator(csrf_exempt)
     @method_decorator(require_auth)
+    @method_decorator(require_permission(Perm.REPORTS_VIEW))
     def dispatch(self, *args, **kwargs):
         return super().dispatch(*args, **kwargs)
 
     def get(self, request, pk):
-        r = get_object_or_404(ReportRecord, id=pk)
+        r = get_object_or_404(ReportRecord, id=pk, config__in=DatabaseConfig.objects.visible_to(request.user))
         if not r.content_html:
             return self.error_response('报表内容为空', 404)
         from django.http import HttpResponse
-        return HttpResponse(r.content_html, content_type='text/html; charset=utf-8')
+        from django.utils.html import format_html
+        mark = format_html('<p>阅读账号 {}　使用时间 {}</p>', request.user.pk, timezone.now().isoformat())
+        content = r.content_html.replace('</body>', str(mark) + '</body>')
+        response = HttpResponse(content, content_type='text/html; charset=utf-8')
+        response['Cache-Control'] = 'private, no-store'
+        response['Content-Security-Policy'] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+        return response
+
+
+class ReportDownloadView(ReportPreviewView):
+    @method_decorator(require_permission(Perm.REPORTS_EXPORT))
+    def get(self, request, pk):
+        return super().get(request, pk)
 
 
 # =============================================================================
@@ -4299,6 +4378,7 @@ class ReportGenerateView(JSONResponseMixin, View):
 
     @method_decorator(csrf_exempt)
     @method_decorator(require_auth)
+    @method_decorator(require_permission(Perm.REPORTS_GENERATE))
     def dispatch(self, *args, **kwargs):
         return super().dispatch(*args, **kwargs)
 
@@ -4314,34 +4394,12 @@ class ReportGenerateView(JSONResponseMixin, View):
             if report_type not in ('daily', 'weekly', 'monthly'):
                 return self.error_response('无效的报表类型', 400)
 
-            now = timezone.now()
-            if report_type == 'daily':
-                period_start = (now - timedelta(days=1)).date()
-                period_end = now.date()
-                title = f"数据库巡检日报 - {period_end.strftime('%Y-%m-%d')}"
-            elif report_type == 'weekly':
-                period_start = (now - timedelta(days=7)).date()
-                period_end = now.date()
-                title = f"数据库巡检周报 - {period_start.strftime('%m/%d')}~{period_end.strftime('%m/%d')}"
-            else:
-                period_start = (now - timedelta(days=30)).date()
-                period_end = now.date()
-                title = f"数据库巡检月报 - {period_end.strftime('%Y-%m')}"
-
-            # 调用 generate_report 命令的逻辑
-            from django.core.management import call_command
-            from io import StringIO
-            out = StringIO()
-            call_command('generate_report', type=report_type, stdout=out)
-
-            # 获取刚生成的报表
-            report = ReportRecord.objects.filter(
-                report_type=report_type
-            ).order_by('-created_at').first()
-
-            if not report:
-                return self.error_response('报表生成失败', 500)
-
+            from monitor.management.commands.generate_report import Command
+            configs = DatabaseConfig.objects.visible_to(request.user).filter(is_active=True)
+            reports = Command().generate(report_type, configs)
+            if not reports:
+                return self.error_response('无已授权的启用实例', 404)
+            report = reports[0]
             return self.json_response({
                 'id': report.id,
                 'report_type': report.report_type,
