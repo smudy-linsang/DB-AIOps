@@ -1,0 +1,58 @@
+{
+  "steps": [
+    "真实锁等待告警已由值班员确认",
+    "重复事件归并，事故证据指向实际持锁连接",
+    "按标准方案审批并执行目标会话处置",
+    "处置后取得三个连续达标样本，事故自动解决",
+    "结案后从值班队列核对告警恢复零值"
+  ],
+  "pageErrors": 0,
+  "browser": "158.0.8127.37",
+  "visibleEventCount": 8,
+  "incident": "INC-fbcfd169ba19",
+  "passed": true,
+  "eventCount": 9,
+  "run": "PBR-060679a566714116aead7053420d9484",
+  "incidentStatus": "closed",
+  "runStatus": "succeeded",
+  "phases": [
+    {
+      "phase": "safety_guard",
+      "status": "ok"
+    },
+    {
+      "phase": "precheck",
+      "status": "ok"
+    },
+    {
+      "phase": "execute",
+      "status": "ok"
+    }
+  ],
+  "alertStatus": "resolved",
+  "verification": {
+    "state": "verified",
+    "value": 0.0,
+    "before": {
+      "at": "2026-11-30T09:38:28.511616+00:00",
+      "value": 1.0,
+      "event_uid": "EVT-1694e44c95d0"
+    },
+    "metric": "blocked_sessions",
+    "source": "ash",
+    "target": null,
+    "predicate": "== 0",
+    "recovered": true,
+    "started_at": "2026-11-30T09:38:31.008214+00:00",
+    "recurrences": 0,
+    "sample_count": 3,
+    "last_sample_at": "2026-11-30T09:39:14.674416+00:00",
+    "missing_checks": 1,
+    "stable_samples": 3,
+    "window_seconds": 300,
+    "passing_samples": 3,
+    "observed_seconds": 45,
+    "required_samples": 3,
+    "last_sample_passed": true
+  }
+}

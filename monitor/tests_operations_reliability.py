@@ -2,7 +2,7 @@ import json
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.test import TestCase, tag
+from django.test import TestCase, TransactionTestCase, tag
 from django.utils import timezone
 
 from monitor.alert_manager import AlertManager
@@ -81,6 +81,7 @@ class OperationsReliabilityTests(TestCase):
         MonitorLog.objects.create(config=self.db, status='DOWN', message='{"status":"missing_driver"}')
         failed = self.client.get(url).json()
         self.assertEqual((failed['state'], failed['failure_reason']), ('failed', 'missing_driver'))
+        self.assertTrue(failed['sample_expired'])
         self.assertEqual(failed['last_success_at'], stale['last_success_at'])
         self.assertEqual(self.client.get(f'/api/v1/databases/{self.other.pk}/collection-health/').status_code, 404)
 
@@ -199,3 +200,94 @@ class VerificationEvidenceTests(TestCase):
         result = proof.result(now, False)
         self.assertEqual(result['state'], 'insufficient_evidence')
         self.assertIsNone(result['recovered'])
+
+@tag('unit')
+class LockAndCapacityEvidenceTests(TestCase):
+    def test_root_uses_complete_chain_and_measured_wait(self):
+        from monitor.detectors.l1_hard import detect_blocked_from_ash
+        from monitor.lock_evidence import single_root, summarize_chains
+        db = make_db()
+        rows = [{'session_id': '3', 'is_blocked': True, 'blocker_id': '2', 'wait_secs': 0, 'active_secs': 120},
+                {'session_id': '2', 'is_blocked': True, 'blocker_id': '1', 'wait_secs': 12}]
+        self.assertFalse(detect_blocked_from_ash(db, rows[:1]))
+        event, = detect_blocked_from_ash(db, rows)
+        chains = event['detail']['chains']
+        self.assertEqual((event['source'], event['detail']['max_wait_sec']), ('sentinel', 12))
+        self.assertEqual(single_root(summarize_chains(chains)), '1')
+        for edge in [{'waiter': '1', 'blocker': '3'}, {'waiter': '4', 'blocker': None},
+                     {'waiter': '5', 'blocker': '6'}]:
+            self.assertIsNone(single_root(summarize_chains(chains + [edge])))
+
+    def test_forecast_uses_daily_peaks_and_actual_calendar_days(self):
+        from monitor.capacity_engine import CapacityEngine
+        from monitor.models import PredictionResult
+        db = make_db()
+        engine = CapacityEngine(db)
+        now = timezone.now()
+        def sample(days_ago, value):
+            row = MonitorLog.objects.create(config=db, status='UP', message=json.dumps({'conn_usage_pct': value}))
+            MonitorLog.objects.filter(pk=row.pk).update(create_time=now - timedelta(days=days_ago))
+        for i in range(12):
+            sample(0, 69)
+        self.assertIn('error', engine.predict('conn_usage_pct'))
+        for ago in (8, 7, 6, 4, 3, 1):
+            sample(ago, 69 - ago)
+        report = engine.analyze_all_metrics()
+        pred = report['metrics']['connection']
+        self.assertEqual((pred['data_points'], pred['model_used'], pred['days_to_threshold'], pred['days_to_critical']),
+                         (7, 'linear', 1, 16))
+        engine.save_predictions(report)
+        record = PredictionResult.objects.get(config=db)
+        self.assertEqual(record.predicted_crit_date - record.predicted_warn_date, timedelta(days=15))
+        MonitorLog.objects.filter(config=db).update(status='DOWN')
+        engine.save_predictions()
+        self.assertFalse(PredictionResult.objects.filter(config=db).exists())
+
+    def test_recovery_rejects_future_observations(self):
+        now = timezone.now()
+        seq = VerificationEvidence('blocked_sessions', '== 0', 'ash', now, 30, 1, 10)
+        self.assertFalse(seq.observe(0, now + timedelta(seconds=5), now))
+        self.assertEqual(seq.result(now)['sample_count'], 0)
+
+    def test_merge_uses_last_event_and_is_idempotent(self):
+        from monitor.incident_manager import ingest_event
+        db = make_db()
+        base = timezone.now() - timedelta(hours=3)
+        evt = {'config_id': db.pk, 'signal': 'blocked_session'}
+        with patch('monitor.incident_manager._storm_check', return_value=False), patch(
+                'monitor.incident_manager._flapping_check', return_value=False):
+            def ingest(uid, minutes):
+                return ingest_event(dict(evt, event_uid=uid, occurred_at=base + timedelta(minutes=minutes)))
+            first = ingest('e0', 0)
+            for uid, minute in [('e4', 4), ('e8', 8), ('e4', 4)]:
+                self.assertEqual(ingest(uid, minute).pk, first.pk)
+            self.assertNotEqual(ingest('e14', 14).pk, first.pk)
+        first.refresh_from_db()
+        self.assertEqual(first.event_count, 3)
+
+@tag('integration')
+class ParallelEventMergeTests(TransactionTestCase):
+    def test_concurrent_redelivery_and_distinct_signals(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from django.db import connection
+        from monitor.incident_manager import ingest_event
+        from monitor.models import Incident
+
+        db = make_db('merge-concurrency')
+        barrier = Barrier(3)
+        def send(uid):
+            try:
+                barrier.wait(timeout=10)
+                return ingest_event({'config_id': db.pk, 'event_uid': uid, 'signal': 'blocked_session'}).pk
+            finally:
+                connection.close()
+
+        with patch('monitor.incident_manager._storm_check', return_value=False), patch(
+                'monitor.incident_manager._flapping_check', return_value=False), patch(
+                'monitor.redis_bus.emit_diagnosis') as enqueue, ThreadPoolExecutor(max_workers=3) as pool:
+            incidents = list(pool.map(send, ['first', 'second', 'first']))
+        self.assertEqual(len(set(incidents)), 1)
+        inc = Incident.objects.get(pk=incidents[0])
+        self.assertEqual((inc.event_count, inc.events.count()), (2, 2))
+        enqueue.assert_called_once()

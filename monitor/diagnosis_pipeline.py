@@ -103,6 +103,11 @@ def _evidence_for(incident, root, metrics, context):
     ash = context.get('ash_timeline', {}) or {}
     domain = root.get('domain')
     if domain == 'lock':
+        from monitor.lock_evidence import incident_lock_evidence
+        snapshot = incident_lock_evidence(incident)
+        if snapshot:
+            roots = '、'.join(snapshot['roots']) if snapshot['complete'] else '待核实（阻塞链不完整或存在环路）'
+            ev.append({'type': 'lock', 'label': f'根阻塞会话 {roots}', 'data': snapshot})
         chains = ash.get('blocking_chains', []) or []
         if not chains and incident.events.exists():
             chains = (incident.events.first().detail or {}).get('chains', [])

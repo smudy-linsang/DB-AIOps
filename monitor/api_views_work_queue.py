@@ -1,6 +1,7 @@
 """Read model for the on-call queue, backed by the platform business database."""
 
-from django.db.models import Case, Count, IntegerField, Q, Value, When
+from django.db.models import Case, CharField, Count, F, IntegerField, OuterRef, Q, Subquery, Value, When
+from django.db.models.functions import Coalesce, Now
 from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -10,7 +11,7 @@ from django.views.decorators.cache import never_cache
 from monitor.alert_lifecycle import alert_observation
 from monitor.collection_health import collection_detail, with_collection_times
 from monitor.auth import Perm, require_auth, require_permission
-from monitor.models import AlertLog, DatabaseConfig, Incident
+from monitor.models import AlertLog, DatabaseConfig, Event, Incident
 
 
 PAGE_SIZE = 20
@@ -52,7 +53,7 @@ def queue_row(item, kind):
         )
     else:
         row.update(
-            level=item.severity, occurred_at=item.create_time,
+            level=item.severity, occurred_at=item.create_time, related_incident=item.related_incident,
             resolved_at=item.resolved_at, description=item.description[:2000],
             **alert_observation(item),
         )
@@ -100,6 +101,18 @@ class OperationsQueueView(View):
             default=Value(len(level_order)), output_field=IntegerField(),
         )
         rows = rows.select_related('config').order_by(rank, f'-{occurred}', f'-{identity}')
+        if kind == 'alerts':
+            # Legacy lock alerts have a blank metric key. Match only actual
+            # events inside this alert's lifetime and on the same instance.
+            rows = rows.annotate(signal_metric=Case(
+                When(alert_type='lock', then=Value('blocked_sessions')),
+                default=F('metric_key'), output_field=CharField()))
+            matching = Event.objects.filter(
+                config_id=OuterRef('config_id'), incident__config_id=OuterRef('config_id'),
+                metric_key=OuterRef('signal_metric'), occurred_at__gte=OuterRef('create_time'),
+                occurred_at__lte=Coalesce(OuterRef('resolved_at'), Now()),
+            ).exclude(metric_key='').order_by('-occurred_at', '-pk')
+            rows = rows.annotate(related_incident=Subquery(matching.values('incident__incident_id')[:1]))
         total = counts[stage]
         page_count = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(int(page_value), page_count)

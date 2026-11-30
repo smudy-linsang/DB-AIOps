@@ -36,8 +36,11 @@ const CapacityPlanning = () => {
   const handlePredictNow = async (dbId) => {
     try {
       setPredictLoading(true)
-      await capacityAPI.predictNow(dbId)
-      message.success('容量预测已完成')
+      const result = await capacityAPI.predictNow(dbId)
+      const labels = { tablespace: '表空间', connection: '连接' }
+      const missing = Object.entries(result.unavailable || {}).map(([key, reason]) => `${labels[key] || key}：${reason}`)
+      if (missing.length) message.warning(missing.join('；'))
+      else message.success('容量预测已完成')
       loadData()
     } catch (e) {
       message.error('预测失败: ' + (e.response?.data?.error || e.message))
@@ -47,7 +50,7 @@ const CapacityPlanning = () => {
   }
 
   const getUrgencyTag = (days) => {
-    if (days === null || days === undefined) return <Tag color="green">安全</Tag>
+    if (!Number.isFinite(days)) return <Tag>预测窗口内未触线</Tag>
     if (days <= 7) return <Tag color="red">紧急 ({days}天)</Tag>
     if (days <= 14) return <Tag color="orange">警告 ({days}天)</Tag>
     if (days <= 30) return <Tag color="gold">关注 ({days}天)</Tag>
@@ -67,7 +70,7 @@ const CapacityPlanning = () => {
     const predColumns = [
       { title: '指标', dataIndex: 'metric_key', key: 'metric_key', render: v => <Tag>{v}</Tag> },
       { title: '资源名', dataIndex: 'resource_name', key: 'resource_name' },
-      { title: '当前值', dataIndex: 'current_value', key: 'current_value', render: v => v != null ? v.toFixed(2) : '-' },
+      { title: '最近日峰值', dataIndex: 'current_value', key: 'current_value', render: v => v != null ? v.toFixed(2) : '-' },
       { title: '月增长率', dataIndex: 'monthly_growth_rate', key: 'monthly_growth_rate', render: v => v != null ? `${(v * 100).toFixed(1)}%` : '-' },
       { title: '预计告警日', dataIndex: 'predicted_warn_date', key: 'predicted_warn_date', render: v => v ? new Date(v).toLocaleDateString('zh-CN') : '-' },
       { title: '模型', dataIndex: 'model_used', key: 'model_used', render: v => <Tag color="blue">{v || 'N/A'}</Tag> },

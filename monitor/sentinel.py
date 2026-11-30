@@ -155,6 +155,8 @@ def _ash_mysql_family(cur, db_type='mysql'):
     # MariaDB 用 information_schema.INNODB_LOCK_WAITS，这里做双路回退。
     if not _mysql_blocking_edges(cur, rows, _BLOCK_SQL_PS):
         if not _mysql_blocking_edges(cur, rows, _BLOCK_SQL_IS):
+            for row in rows.values():
+                row['is_blocked'] = None
             degrade.note('ash.mysql_blocking_edges',
                          'performance_schema 与 information_schema 两条路径均不可用，'
                          '该实例的阻塞检测处于失效状态')
@@ -685,6 +687,11 @@ class InstanceSentinel:
             self._end_txn()
         self._ash_backpressure(time.time() - t0)
         if not rows:
+            # PG enumerated all active client sessions successfully. Record the
+            # empty snapshot separately so it never appears as a synthetic session.
+            if self.db_type in ('pgsql', 'postgresql'):
+                from monitor.timeseries import get_timeseries_storage
+                get_timeseries_storage().write_metric(self.config.id, 'ash_empty_snapshot', 0)
             return
         gap = int(self.ash_interval_eff)
         for r in rows:

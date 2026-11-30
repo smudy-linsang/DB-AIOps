@@ -135,7 +135,19 @@ def detect_blocked_from_ash(config, sample_rows: list, sample_time=None) -> list
     blocked = [s for s in sample_rows if s.get('is_blocked')]
     if not blocked:
         return []
-    max_wait = max((s.get('active_secs') or 0) for s in blocked)
+    # Use the measured lock wait when available, including zero.
+    session_ids = {str(row['session_id']).split(',')[0]: str(row['session_id'])
+                   for row in sample_rows if row.get('session_id')}
+    chains = []
+    for row in blocked:
+        blocker = row.get('blocker_id')
+        wait = row.get('wait_secs')
+        chains.append({
+            'blocker': session_ids.get(str(blocker), str(blocker)) if blocker else None,
+            'waiter': row.get('session_id'), 'lock_object': row.get('lock_object'),
+            'wait_sec': wait if wait is not None else row.get('active_secs') or 0,
+        })
+    max_wait = max(edge['wait_sec'] for edge in chains)
     if max_wait >= T.BLOCK_WAIT_CRIT_SEC:
         sev = 'critical'
     elif max_wait >= T.BLOCK_WAIT_WARN_SEC:
@@ -143,9 +155,9 @@ def detect_blocked_from_ash(config, sample_rows: list, sample_time=None) -> list
     else:
         return []  # info 不产事故
     blockers = sorted({str(s.get('blocker_id')) for s in blocked if s.get('blocker_id')})
-    chains = [{'blocker': str(s.get('blocker_id')), 'waiter': str(s.get('session_id')),
-               'wait_sec': s.get('active_secs') or 0} for s in blocked]
-    return [_evt(config, 'blocked_session', 'blocked_sessions', len(blocked),
+    event = _evt(config, 'blocked_session', 'blocked_sessions', len(blocked),
                  0, sev, occurred_at=sample_time,
                  detail={'waiters': len(blocked), 'blockers': blockers,
-                         'max_wait_sec': max_wait, 'chains': chains})]
+                         'max_wait_sec': max_wait, 'chains': chains})
+    event['source'] = 'sentinel'
+    return [event]

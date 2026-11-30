@@ -580,13 +580,17 @@ class TimeseriesStorage:
             if cur is None:
                 return None, None
             cur.execute(
-                "SELECT time, COUNT(*) FILTER (WHERE is_blocked) "
-                "FROM session_sample WHERE db_config_id=%s AND time >= %s "
-                "GROUP BY time ORDER BY time DESC LIMIT 1",
-                (db_config_id, since),
+                "(SELECT time, CASE WHEN COUNT(is_blocked)=COUNT(*) "
+                " THEN COUNT(*) FILTER (WHERE is_blocked) END AS blocked "
+                " FROM session_sample WHERE db_config_id=%s AND time >= %s "
+                " GROUP BY time ORDER BY time DESC LIMIT 1) UNION ALL "
+                "(SELECT time, 0 FROM metric_point WHERE db_config_id=%s AND time >= %s "
+                " AND metric_key='ash_empty_snapshot' ORDER BY time DESC LIMIT 1) "
+                "ORDER BY time DESC LIMIT 1",
+                (db_config_id, since, db_config_id, since),
             )
             row = cur.fetchone()
-        return (int(row[1]), row[0]) if row else (None, None)
+        return (int(row[1]), row[0]) if row and row[1] is not None else (None, None)
 
     # SQL 查询模板（使用参数化占位符，表名通过白名单校验）
     _TABLE_WHITELIST = {

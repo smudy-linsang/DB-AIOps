@@ -33,12 +33,12 @@ def collection_state(config, now):
     attempt = config.latest_collect_time
     success = config.latest_success_time
     age = max(0, int((now - success).total_seconds())) if success else None
-    attempt_age = max(0, int((now - attempt).total_seconds())) if attempt else None
+    expired = (now - success).total_seconds() > max_age if success else None
     if not config.is_active:
         state = 'disabled'
     elif not attempt:
         state = 'never'
-    elif attempt_age > max_age or (age is not None and age > max_age and config.latest_status == 'UP'):
+    elif (now - attempt).total_seconds() > max_age or (expired and config.latest_status == 'UP'):
         state = 'stale'
     elif config.latest_status == 'DOWN':
         state = 'failed'
@@ -52,6 +52,7 @@ def collection_state(config, now):
         'last_success_at': success,
         'last_status': config.latest_status,
         'success_age_seconds': age,
+        'sample_expired': expired,
         'expected_interval_seconds': interval,
         'stale_after_seconds': max_age,
         'checked_at': now,

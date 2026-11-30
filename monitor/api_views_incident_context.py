@@ -78,13 +78,18 @@ def run_summary(run):
     followup = None
     if (
         run.finished_at and verification.get('recovered') is True
-        and verification.get('source') in ('collector', 'golden')
+        and verification.get('source') in ('collector', 'golden', 'ash')
         and verification.get('metric') and verification.get('predicate')
     ):
-        value, at = read_observation(
-            run.incident, verification['metric'], verification['source'],
-            verification.get('target'), run.finished_at,
-        )
+        try:
+            value, at = read_observation(
+                run.incident, verification['metric'], verification['source'],
+                verification.get('target'), run.finished_at,
+            )
+        except Exception as exc:
+            from monitor import degrade
+            degrade.note('verification.followup', reason=verification['source'], exc=exc)
+            value, at = None, None
         if at and isinstance(value, (int, float)) and isfinite(value):
             followup = {
                 'at': at, 'value': value,
@@ -94,6 +99,7 @@ def run_summary(run):
     return {
         'id': run.run_id,
         'playbook': run.playbook.name,
+        'blocker_id': (run.params or {}).get('blocker_id'),
         'status': run.status,
         'started_at': run.started_at,
         'finished_at': run.finished_at,

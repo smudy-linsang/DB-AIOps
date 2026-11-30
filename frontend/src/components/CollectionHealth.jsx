@@ -31,8 +31,8 @@ export default function CollectionHealth({ result, error, onRetry }) {
     {!result && !error && <Typography.Text>正在读取采集状态…</Typography.Text>}
     {result && <Space direction="vertical" size={12} style={{ width: '100%' }}>
       <CollectionStatusTag collection={result} />
-      {result.state === 'stale' && <Alert type="warning" showIcon
-        message="最后成功的样本已过期，无法判断实例当前状态。" />}
+      {(result.state === 'stale' || result.sample_expired) && <Alert type="warning" showIcon
+        message={result.last_success_at ? "最后成功的样本已过期，无法判断实例当前状态。" : "采集已超过预期周期，尚无成功样本。"} />}
       {failureReasons[result.failure_reason] && <Typography.Text>{failureReasons[result.failure_reason]}</Typography.Text>}
       <Descriptions column={{ xs: 1, sm: 2 }} items={[
         { key: 'attempt', label: '最后尝试', children: operationTime(result.last_attempt_at) },

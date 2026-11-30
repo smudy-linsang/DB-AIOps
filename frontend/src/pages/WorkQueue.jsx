@@ -162,6 +162,9 @@ export default function WorkQueue() {
 
         ]} />
         <AlertLifecycle alert={alert} />
+        {alert.related_incident && <p><Link to={`/incidents/${encodeURIComponent(alert.related_incident)}?returnTo=${encodeURIComponent(queueUrl)}`}>
+          查看同指标最近事故 {alert.related_incident}
+        </Link></p>}
         {alert.status === 'active' && hasPermission(Perm.ALERTS_ACKNOWLEDGE) && (
           <Button type="primary" loading={acknowledging} disabled={!!error} onClick={acknowledge}>确认知晓告警</Button>
         )}

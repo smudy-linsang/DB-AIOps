@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Descriptions, Empty, Input, Select, Space, Table, Tag, Typography } from 'antd'
+import { Alert, Button, Card, Descriptions, Empty, Input, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd'
 import { Link } from 'react-router-dom'
 import { LineChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { incidentAPI } from '../services/api'
@@ -24,7 +24,21 @@ const metricLabels = {
   active_connections: '活跃连接数', conn_usage_pct: '连接数使用率 (%)', qps: 'QPS', blocked_sessions: '阻塞会话数',
 }
 
-function VerificationRun({ run }) {
+function VerificationRun({ run, refresh }) {
+  const [approving, setApproving] = useState(false)
+  const [error, setError] = useState(null)
+  async function approve() {
+    setApproving(true)
+    try {
+      await incidentAPI.approveRun(run.id)
+      setError(null)
+      refresh()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setApproving(false)
+    }
+  }
   const evidence = run.verification || {}
   const legacy = evidence.recovered === true ? '历史报告记录已恢复'
     : evidence.recovered === false ? '历史报告记录未恢复' : '暂无恢复验证记录'
@@ -32,9 +46,16 @@ function VerificationRun({ run }) {
   return <Card size="small" title={run.playbook} extra={<Tag>{runStates[run.status] || run.status}</Tag>}>
     <Space direction="vertical">
       <Text strong>{status}</Text>
+      {run.blocker_id && <Text>处置目标会话 {run.blocker_id}</Text>}
+      {run.status === 'pending_approval' && hasPermission(Perm.TICKETS_APPROVE) &&
+        <Popconfirm title={`批准执行「${run.playbook}」？`} onConfirm={approve} okText="确认执行" cancelText="取消">
+          <Button loading={approving}>审批执行</Button>
+        </Popconfirm>}
+      {error && <Alert type="error" message={error} />}
       <Text type="secondary">{run.id} · {operationTime(run.started_at)} 至 {operationTime(run.finished_at)}</Text>
       {run.failed_steps > 0 && <Text type="warning">{run.failed_steps} 个步骤失败，请检查处理记录。</Text>}
       {evidence.metric && <Text>{metricLabels[evidence.metric] || evidence.metric} {evidence.predicate || '判据未记录'} · 来源 {evidence.source || '未记录'}</Text>}
+      {evidence.before && <Text>处置前阻塞 {evidence.before.value} 个 · {operationTime(evidence.before.at)} · {evidence.before.event_uid}</Text>}
       {evidence.window_seconds != null && <Text>观察 {evidence.observed_seconds} / {evidence.window_seconds} 秒 · 有效采样 {evidence.sample_count} 次 · 连续达标 {evidence.stable_samples} / {evidence.required_samples} 次</Text>}
       {evidence.missing_checks != null && <Text>无有效数据 {evidence.missing_checks} 次轮询 · 观察窗内再次偏离 {evidence.recurrences} 次</Text>}
       {evidence.value != null && <Text>最近采样 {String(evidence.value)} · {operationTime(evidence.last_sample_at || evidence.at)}</Text>}
@@ -79,7 +100,7 @@ function MetricTrace({ source }) {
   </section>
 }
 
-export default function IncidentOperations({ incident, canTriage }) {
+export default function IncidentOperations({ incident, canTriage, runRevision }) {
   const id = incident.incident_id
   const canLinkTicket = canTriage && hasPermission(Perm.TICKETS_VIEW)
   const [data, setData] = useState(null)
@@ -102,7 +123,7 @@ export default function IncidentOperations({ incident, canTriage }) {
       }
     })
     return () => controller.abort()
-  }, [id, incident.status, revision])
+  }, [id, incident.status, revision, runRevision])
 
   useEffect(() => {
     if (!running) return undefined
@@ -210,7 +231,7 @@ export default function IncidentOperations({ incident, canTriage }) {
     </Card>
     {data && <Card title="执行与恢复验证" size="small" className="operations-feedback">
       {!data.runs.length ? <Empty description="暂无该事故的执行记录" />
-        : <div className="operations-items">{data.runs.map(run => <VerificationRun key={run.id} run={run} />)}</div>}
+        : <div className="operations-items">{data.runs.map(run => <VerificationRun key={run.id} run={run} refresh={refresh} />)}</div>}
     </Card>}
   </div>
 }

@@ -8,6 +8,7 @@ import datetime
 import logging
 
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 from monitor.models import DatabaseConfig, Event, Incident, Problem, _uid
@@ -131,16 +132,11 @@ def _update_problem(config, category: str, signal: str, incident):
         logger.warning("Problem 更新失败: %s", e)
 
 
+@transaction.atomic
 def ingest_event(evt: dict) -> Incident:
     """检测消费组调用。返回归属 Incident (幂等)。"""
     event_uid = evt.get('event_uid')
-    # 1. 幂等
-    if event_uid:
-        existing = Event.objects.filter(event_uid=event_uid).select_related('incident').first()
-        if existing and existing.incident_id:
-            return existing.incident
-
-    config = DatabaseConfig.objects.filter(id=evt.get('config_id')).first()
+    config = DatabaseConfig.objects.select_for_update().filter(id=evt.get('config_id')).first()
     if not config:
         logger.warning("ingest_event: config %s 不存在", evt.get('config_id'))
         return None
@@ -151,25 +147,30 @@ def ingest_event(evt: dict) -> Incident:
     dedup_key = evt.get('dedup_key') or f"{config.id}:{signal}"
 
     # 2. 落 Event 行
-    event = Event.objects.create(
-        event_uid=event_uid or _uid('EVT'),
-        config=config, db_type=config.db_type, source=evt.get('source', 'collector'),
-        signal=signal, metric_key=evt.get('metric_key', ''),
-        value=float(evt.get('value') or 0), threshold=float(evt.get('threshold') or 0),
-        severity=evt.get('severity', 'warning'), dedup_key=dedup_key,
-        occurred_at=occurred_at, detail=evt.get('detail') or {})
+    event, inserted = Event.objects.get_or_create(
+        event_uid=event_uid or _uid('EVT'), defaults=dict(
+            config=config, db_type=config.db_type, source=evt.get('source', 'collector'),
+            signal=signal, metric_key=evt.get('metric_key', ''),
+            value=float(evt.get('value') or 0), threshold=float(evt.get('threshold') or 0),
+            severity=evt.get('severity', 'warning'), dedup_key=dedup_key,
+            occurred_at=occurred_at, detail=evt.get('detail') or {}))
+    if not inserted:
+        if event.config_id != config.pk:
+            raise ValueError('事件 UID 与实例不匹配')
+        if event.incident_id:
+            return event.incident
 
     # 3. 风暴检测
     is_storm = _storm_check(config.id)
 
     # 4. 聚合: 5min 窗内同 (config, category) 的 open/diagnosing/plan_ready 事故
-    win_start = timezone.now() - datetime.timedelta(minutes=_AGG_WINDOW_MIN)
+    window = datetime.timedelta(minutes=_AGG_WINDOW_MIN)
     inc_dedup = f"{config.id}:{category}"
     incident = (Incident.objects
                 .filter(config=config, dedup_key=inc_dedup,
                         status__in=['open', 'diagnosing', 'plan_ready', 'executing', 'verifying'],
-                        created_at__gte=win_start)
-                .order_by('-created_at').first())
+                        events__occurred_at__range=(occurred_at - window, occurred_at + window))
+                .order_by('-events__occurred_at', '-pk').first())
 
     created_new = False
     if incident:
@@ -184,7 +185,7 @@ def ingest_event(evt: dict) -> Incident:
         priority = compute_priority(config, signal)
         title = ('【事件风暴】' if is_storm else '') + _incident_title(category, signal, evt)
         incident = Incident.objects.create(
-            incident_id=f"INC-{timezone.now().strftime('%Y%m%d%H%M%S')}-{config.id}",
+            incident_id=_uid('INC'),
             config=config, db_type=config.db_type, category=category, title=title,
             priority=priority, status='open', dedup_key=inc_dedup, event_count=1,
             is_storm=is_storm, occurred_at=occurred_at, detected_at=timezone.now(),
@@ -204,12 +205,9 @@ def ingest_event(evt: dict) -> Incident:
     # 6. 新事故 → 触发诊断入队
     if created_new:
         _update_problem(config, category, signal, incident)
-        try:
-            incident.transition('diagnosing', 'system', '自动诊断入队')
-            from monitor.redis_bus import emit_diagnosis
-            emit_diagnosis(incident.incident_id, config.id, 'created')
-        except Exception as e:
-            logger.warning("诊断入队失败: %s", e)
+        incident.transition('diagnosing', 'system', '自动诊断入队')
+        from monitor.redis_bus import emit_diagnosis
+        transaction.on_commit(lambda: emit_diagnosis(incident.incident_id, config.id, 'created'), robust=True)
 
     return incident
 

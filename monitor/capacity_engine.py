@@ -2,7 +2,7 @@
 容量预测引擎 v2.0 (Phase 2 - 多模型容量预测)
 
 功能:
-- 多模型容量预测 (Linear/Holt-Winters/ARIMA)
+- 多模型容量预测 (Linear/Holt-Winters/SMA)
 - 基于数据特征自动选择最优模型
 - 存储空间剩余天数预测
 - 告警阈值动态调整
@@ -14,13 +14,14 @@ import json
 import logging
 import math
 
-logger = logging.getLogger(__name__)
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from django.db import transaction
 from django.utils import timezone
-from typing import Dict, List, Tuple, Optional, Any
-from collections import defaultdict
+from typing import Dict, List, Optional, Any
 
 from monitor.models import MonitorLog, DatabaseConfig
+
+logger = logging.getLogger(__name__)
 
 
 # ==========================================
@@ -159,19 +160,14 @@ class HoltWintersModel:
         self.trend = (sum(y[self.period:2*self.period]) - sum(y[:self.period])) / (self.period * self.period)
         
         # 初始化季节因子
-        self.seasonal = [1.0] * self.period
-        for i in range(self.period):
-            avg = sum(y[i:i+self.period]) / self.period
-            if avg > 0:
-                self.seasonal[i] = y[i] / avg
-        
-        # 平滑更新
+        self.seasonal = [v - self.level for v in y[:self.period]]
         for t in range(self.period, n):
+            idx = t % self.period
             last_level = self.level
-            self.level = self.alpha * (y[t] / self.seasonal[t % self.period]) + (1 - self.alpha) * (last_level + self.trend)
+            self.level = self.alpha * (y[t] - self.seasonal[idx]) + (1 - self.alpha) * (last_level + self.trend)
             self.trend = self.beta * (self.level - last_level) + (1 - self.beta) * self.trend
-            self.seasonal[t % self.period] = self.gamma * (y[t] / self.level) + (1 - self.gamma) * self.seasonal[t % self.period]
-        
+            self.seasonal[idx] = self.gamma * (y[t] - self.level) + (1 - self.gamma) * self.seasonal[idx]
+        self.next_season = n % self.period
         self.fitted = True
         return True
     
@@ -183,7 +179,7 @@ class HoltWintersModel:
         predictions = []
         for i in range(periods_ahead):
             h = i + 1
-            y_hat = (self.level + h * self.trend) * self.seasonal[(len(self.seasonal) - 1 + h) % self.period]
+            y_hat = self.level + h * self.trend + self.seasonal[(self.next_season + i) % self.period]
             predictions.append(y_hat)
         
         return predictions
@@ -297,63 +293,33 @@ class CapacityEngine:
         cutoff = timezone.now() - timedelta(days=days)
         
         logs = MonitorLog.objects.filter(
-            config=self.config,
-            create_time__gte=cutoff
-        ).order_by('create_time')
-        
-        history = []
-        for log in logs:
+            config=self.config, status='UP', create_time__range=(cutoff, timezone.now())
+        ).order_by('create_time').values_list('create_time', 'message')
+        peaks = {}
+        for at, message in logs.iterator(chunk_size=1000):
             try:
-                data = json.loads(log.message)
-                # 提取需要的指标值
-                value = self._extract_metric_value(data, metric_name)
-                if value is not None:
-                    history.append({
-                        'date': log.create_time.strftime('%Y-%m-%d'),
-                        'timestamp': log.create_time.timestamp(),
-                        'value': value
-                    })
-            except Exception:
-                pass
-        
-        return history
-    
+                data = json.loads(message)
+            except (ValueError, TypeError):
+                continue  # Older successful connectivity probes may contain only text.
+            if not isinstance(data, dict):
+                continue
+            value = self._extract_metric_value(data, metric_name)
+            if value is None:
+                continue
+            day = timezone.localdate(at)
+            peaks[day] = max(value, peaks.get(day, value))
+        return [{'date': day.isoformat(), 'value': peak} for day, peak in peaks.items()]
+
     def _extract_metric_value(self, data: Dict, metric_name: str) -> Optional[float]:
-        """从监控数据中提取指定指标值"""
-        # 表空间使用率
         if metric_name == 'tablespace_used_pct':
-            if 'tablespaces' in data and data['tablespaces']:
-                return max([t.get('used_pct', 0) for t in data['tablespaces']])
-            return None
-        
-        # 连接使用率
-        if metric_name == 'conn_usage_pct':
-            return data.get('conn_usage_pct')
-        
-        # QPS
-        if metric_name == 'qps':
-            return data.get('qps')
-        
-        # 活跃连接数
-        if metric_name == 'active_connections':
-            return data.get('active_connections')
-        
-        return None
-    
-    def _prepare_training_data(self, history: List[Dict]) -> Tuple[List[float], List[float]]:
-        """准备训练数据"""
-        if not history:
-            return [], []
-        
-        x = [h['timestamp'] for h in history]
-        y = [h['value'] for h in history]
-        
-        # 归一化时间戳
-        min_ts = min(x)
-        x_normalized = [ts - min_ts for ts in x]
-        
-        return x_normalized, y
-    
+            spaces = data.get('tablespaces')
+            values = [s.get('used_pct') for s in spaces if isinstance(s, dict)] if isinstance(spaces, list) else []
+        else:
+            values = [data.get(metric_name)]
+        valid = [v for v in values if type(v) in (int, float) and math.isfinite(v) and v >= 0
+                 and (not metric_name.endswith('_pct') or v <= 100)]
+        return max(valid, default=None)
+
     def select_best_model(self, history: List[Dict]) -> str:
         """
         根据数据特征选择最优模型
@@ -455,52 +421,51 @@ class CapacityEngine:
         """
         history = self.get_historical_data(metric_name, days=90)
         
-        if len(history) < 2:
-            return {
-                'metric': metric_name,
-                'error': '数据不足',
-                'data_points': len(history)
-            }
-        
-        # 选择最优模型
-        best_model_name = self.select_best_model(history)
-        model = self.models[best_model_name]
-        
-        # 准备数据
-        x, y = self._prepare_training_data(history)
-        
-        # 训练模型
-        model.fit(y)
-        
-        # 预测
-        current_value = history[-1]['value']
+        count = len(history)
+        if count < MODEL_SELECTION['min_data_points_linear']:
+            return {'metric': metric_name, 'error': '至少需要 7 个有采样的日期', 'data_points': count}
+        dates = [date.fromisoformat(h['date']) for h in history]
+        if dates[-1] < timezone.localdate() - timedelta(days=1):
+            return {'metric': metric_name, 'error': '最近两个自然日缺少采样', 'data_points': count}
+
+        x = [(d - dates[0]).days for d in dates]
+        y = [h['value'] for h in history]
+        # Weekly seasonal and moving-average models assume equally spaced days.
+        name = self.select_best_model(history) if x[-1] == count - 1 else 'linear'
+        model = self.models[name]
+        if name == 'linear':
+            model.fit(x, y)
+        else:
+            model.fit(y)
+        current_value = y[-1]
+        offset = (timezone.localdate() - dates[-1]).days
+        horizon = days_ahead + offset
+        if name == 'holt_winters':
+            estimates = model.predict(horizon)[offset:]
+        elif name == 'linear':
+            estimates = [model.predict(x[-1] + day) for day in range(offset + 1, horizon + 1)]
+        else:
+            estimates = [model.predict(day) for day in range(offset + 1, horizon + 1)]
         forecast = []
-        
-        if best_model_name == 'holt_winters':
-            preds = model.predict(days_ahead)
-            forecast = [{'day': i+1, 'value': round(preds[i], 2)} for i in range(len(preds))]
-            predicted_value = preds[-1] if preds else current_value
-        elif best_model_name == 'sma':
-            forecast = [{'day': i+1, 'value': round(model.predict(i+1), 2)} for i in range(days_ahead)]
-            predicted_value = forecast[-1]['value'] if forecast else current_value
-        else:  # linear
-            future_x = x[-1] + days_ahead * 86400  # 假设每天86400秒
-            predicted_value = model.predict(future_x)
-            forecast = [{'day': i+1, 'value': round(model.predict(x[-1] + (i+1) * 86400), 2)} for i in range(days_ahead)]
-        
+        for day, estimate in enumerate(estimates, 1):
+            value = max(0, estimate)
+            if metric_name.endswith('_pct'):
+                value = min(100, value)
+            forecast.append({'day': day, 'value': round(value, 2)})
+        predicted_value = forecast[-1]['value'] if forecast else current_value
+        best_model_name = name
         # 计算置信度 (基于 R² 或模型特性)
         confidence = self._calculate_confidence(model, best_model_name)
         
         # 计算到达告警阈值的天数
-        threshold = ALERT_THRESHOLDS['tablespace']['warning'] if 'tablespace' in metric_name else \
-                    ALERT_THRESHOLDS['connection']['warning']
-        
-        days_to_threshold = None
-        for f in forecast:
-            if f['value'] >= threshold:
-                days_to_threshold = f['day']
-                break
-        
+        limits = ALERT_THRESHOLDS['tablespace' if 'tablespace' in metric_name else 'connection']
+        def crossing(limit):
+            if current_value >= limit:
+                return 0
+            return next((point['day'] for point in forecast if point['value'] >= limit), None)
+
+        threshold = limits['warning']
+        days_to_threshold = crossing(threshold)
         return {
             'metric': metric_name,
             'current_value': round(current_value, 2),
@@ -509,6 +474,10 @@ class CapacityEngine:
             'confidence': round(confidence, 2),
             'days_to_threshold': days_to_threshold,
             'threshold_used': threshold,
+            'days_to_critical': crossing(limits['critical']),
+            'monthly_growth_rate': ((predicted_value / current_value) - 1
+                                    if current_value and days_ahead == 30 else None),
+            'sample_through': dates[-1].isoformat(),
             'forecast': forecast,
             'data_points': len(history)
         }
@@ -546,7 +515,7 @@ class CapacityEngine:
         results['tablespace'] = tbs_result
         
         if 'error' not in tbs_result:
-            if tbs_result.get('days_to_threshold'):
+            if tbs_result.get('days_to_threshold') is not None:
                 days = tbs_result['days_to_threshold']
                 if days <= ALERT_THRESHOLDS['storage']['emergency_days']:
                     alerts.append({
@@ -578,7 +547,7 @@ class CapacityEngine:
         results['connection'] = conn_result
         
         if 'error' not in conn_result:
-            if conn_result.get('days_to_threshold'):
+            if conn_result.get('days_to_threshold') is not None:
                 days = conn_result['days_to_threshold']
                 if days <= 14:
                     alerts.append({
@@ -603,6 +572,8 @@ class CapacityEngine:
     
     def _generate_summary(self, results: Dict, alerts: List) -> str:
         """生成分析总结"""
+        if not alerts and any('error' in item for item in results.values()):
+            return "部分指标缺少可用采样，容量风险尚未完整评估。"
         if not alerts:
             return "✅ 容量预测正常，未检测到即将超限的指标。"
         
@@ -656,6 +627,7 @@ class CapacityEngine:
             'critical': round(critical, 1)
         }
 
+    @transaction.atomic
     def save_predictions(self, report: Dict = None) -> int:
         """
         将容量预测结果持久化到 PredictionResult 表
@@ -679,27 +651,23 @@ class CapacityEngine:
         saved_count = 0
         for metric_key, prediction in metrics.items():
             if 'error' in prediction:
+                # This table represents current forecasts. Invalidate this engine's obsolete row.
+                PredictionResult.objects.filter(config=self.config, metric_key=metric_key,
+                                                resource_name='').delete()
                 continue
 
             resource_name = ''
             current_value = prediction.get('current_value')
             model_used = prediction.get('model_used', '')
             confidence = prediction.get('confidence')
-            monthly_rate = prediction.get('monthly_growth_pct')
+            monthly_rate = prediction.get('monthly_growth_rate', prediction.get('monthly_growth_pct'))
             days_to_threshold = prediction.get('days_to_threshold')
 
             # 计算预计触达告警线/危险线日期
-            warn_date = None
-            crit_date = None
-            if days_to_threshold is not None:
-                today = dj_tz.now().date()
-                # 告警线阈值天数
-                warn_days = ALERT_THRESHOLDS.get('storage', {}).get('warning_days', 30)
-                crit_days = ALERT_THRESHOLDS.get('storage', {}).get('critical_days', 14)
-                if days_to_threshold <= warn_days:
-                    warn_date = today + timedelta(days=max(0, days_to_threshold))
-                if days_to_threshold <= crit_days:
-                    crit_date = today + timedelta(days=max(0, days_to_threshold))
+            today = dj_tz.localdate()
+            warn_date = today + timedelta(days=days_to_threshold) if days_to_threshold is not None else None
+            critical_days = prediction.get('days_to_critical')
+            crit_date = today + timedelta(days=critical_days) if critical_days is not None else None
 
             # 生成建议
             recommendation = ''

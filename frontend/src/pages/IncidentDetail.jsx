@@ -50,6 +50,7 @@ export default function IncidentDetail() {
   const canTriage = hasPermission(Perm.ALERTS_ACKNOWLEDGE)
   const canExecute = hasPermission(Perm.TICKETS_EXECUTE)
   const [inc, setInc] = useState(null)
+  const [runRevision, setRunRevision] = useState(0)
   const [timeline, setTimeline] = useState([])
   const [loading, setLoading] = useState(true)
   const [detailError, setDetailError] = useState(null)
@@ -162,6 +163,7 @@ export default function IncidentDetail() {
     try {
       const r = await incidentAPI.execute(incidentId, { scenario })
       message.success(r.executing ? `执行中: ${r.reason}` : `已创建执行(待审批): ${r.reason}`)
+      setRunRevision(value => value + 1)
       delayedLoad(3000)
     } catch (e) { message.error(e.message) }
   }
@@ -289,7 +291,7 @@ export default function IncidentDetail() {
         </Descriptions>
       </Card>
 
-      <IncidentOperations key={inc.incident_id} incident={inc} canTriage={canTriage} />
+      <IncidentOperations key={inc.incident_id} incident={inc} canTriage={canTriage} runRevision={runRevision} />
 
       <Row gutter={16}>
         <Col xs={24} xl={12}>
@@ -359,6 +361,11 @@ export default function IncidentDetail() {
                       {rc.evidence.map((ev, j) => (
                         <div key={j} style={{ fontSize: 12, marginBottom: 2 }}>
                           <Tag>{ev.type}</Tag>{ev.label}
+                          {ev.data?.event_uid && Array.isArray(ev.data.chains) && <details>
+                            <summary>查看阻塞链证据</summary>
+                            <div>{ev.data.event_uid} · {new Date(ev.data.sampled_at).toLocaleString()}</div>
+                            {ev.data.chains.map((edge, k) => <div key={k}>等待会话 {edge.waiter} → 持锁会话 {edge.blocker || '未知'} · {edge.wait_sec ?? '未知'} 秒{edge.lock_object && ` · ${edge.lock_object}`}</div>)}
+                          </details>}
                         </div>
                       ))}
                     </div>
@@ -452,8 +459,8 @@ export default function IncidentDetail() {
                         disabled={!canTriage || !!detailError} onClick={() => doPlanFeedback(p.scenario, 'useless')} />
                     </Tooltip>
                     {!isAdvisory && <Button size="small" type="primary"
-                      disabled={!['plan_ready', 'executing'].includes(inc.status) || !p.playbook_ref}
-                      disabled={!canExecute || !!detailError} onClick={() => doExecute(p.scenario)}>执行</Button>}
+                      disabled={inc.status !== 'plan_ready' || !p.playbook_ref || !canExecute || !!detailError
+                        || (p.scenario === 'conservative' && p.playbook_ref === 'PB-LOCK-KILL-BLOCKER')} onClick={() => doExecute(p.scenario)}>执行</Button>}
                   </Space>}>
                   <div style={{ fontSize: 12, color: '#888' }}>
                     {isAdvisory

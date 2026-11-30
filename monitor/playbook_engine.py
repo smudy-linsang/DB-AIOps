@@ -305,6 +305,16 @@ def execute_run(run_id: str) -> dict:
             try:
                 owner = _assert_safe_session_target(
                     conn, db_type, params.get('blocker_id', ''))
+                from monitor.sentinel import sample_sessions
+                from monitor.lock_evidence import _build_blocking_tree
+                cur = conn.cursor()
+                try:
+                    live = _build_blocking_tree(sample_sessions(cur, db_type, config_id=config.pk))
+                finally:
+                    cur.close()
+                if (len(live) != 1 or live[0]['role'] != 'root_blocker'
+                        or live[0]['session_id'] != params['blocker_id']):
+                    raise ValueError('实时阻塞链已变化，需重新诊断')
                 step_results.append({
                     'seq': 0, 'phase': 'safety_guard', 'action': 'query',
                     'desc': '受保护会话账号校验', 'status': 'ok',

@@ -13,7 +13,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from monitor.auth import Perm, get_user_database_ids, require_auth, require_permission
+from monitor.auth import Perm, require_auth, require_permission
 from monitor.models import DatabaseConfig, Incident, Event, IncidentStateError
 from monitor import degrade
 
@@ -79,10 +79,7 @@ def _incident_full(inc: Incident) -> dict:
 
 
 def _rbac_qs(qs, request):
-    allowed = get_user_database_ids(request.user)
-    if allowed is not None:
-        qs = qs.filter(config_id__in=allowed)
-    return qs
+    return qs.filter(config__in=DatabaseConfig.objects.visible_to(request.user))
 
 
 def _get_incident(request, incident_id, *, select_config=False):
@@ -98,9 +95,7 @@ def _get_run(request, run_id, *, select_all=False):
     qs = PlaybookRun.objects
     if select_all:
         qs = qs.select_related('playbook', 'incident', 'incident__config')
-    allowed = get_user_database_ids(request.user)
-    if allowed is not None:
-        qs = qs.filter(incident__config_id__in=allowed)
+    qs = qs.filter(incident__config__in=DatabaseConfig.objects.visible_to(request.user))
     return qs.filter(run_id=run_id).first()
 
 
@@ -335,14 +330,8 @@ class IncidentExecuteView(_BaseView):
             scen = body.get('scenario', 'standard')
             plan = next((p for p in (inc.plans or []) if p.get('scenario') == scen), None)
             if not plan:
-                plan = (inc.plans or [None])[0]
-            if plan:
-                playbook_id = plan.get('playbook_ref')
-                # 从事故证据链补参数(blocker_id)
-                if inc.events.exists():
-                    chains = (inc.events.first().detail or {}).get('chains', [])
-                    if chains and 'blocker_id' not in params:
-                        params['blocker_id'] = chains[0].get('blocker')
+                return self.err('VALIDATION', '事故没有该处置方案', 400)
+            playbook_id = plan.get('playbook_ref')
         if not playbook_id:
             return self.err('VALIDATION', '未指定 playbook_id 且方案无 playbook_ref', 400)
 
@@ -354,13 +343,10 @@ class IncidentExecuteView(_BaseView):
 
         # 会话终止目标必须来自服务端事故证据，请求体不得覆盖。
         if pb.playbook_id == 'PB-LOCK-KILL-BLOCKER':
-            blocker_id = None
-            for event in inc.events.order_by('-occurred_at'):
-                chains = (event.detail or {}).get('chains') or []
-                if chains:
-                    blocker_id = chains[0].get('blocker') or chains[0].get('blocker_id')
-                    if blocker_id:
-                        break
+            from monitor.lock_evidence import incident_lock_evidence, single_root
+            if body.get('scenario') == 'conservative':
+                return self.err('VALIDATION', '保守方案仅供分析锁等待', 400)
+            blocker_id = single_root(incident_lock_evidence(inc))
             if not blocker_id:
                 return self.err('VALIDATION', '事故证据中无可复核的根阻塞会话', 400)
             params = {'blocker_id': str(blocker_id)}
@@ -414,12 +400,10 @@ class PlaybookRunApproveView(_BaseView):
         run = _get_run(request, run_id)
         if not run:
             return self.err('NOT_FOUND', f'执行 {run_id} 不存在', 404)
-        if run.status != 'pending_approval':
-            return self.err('CONFLICT', f'当前状态 {run.status} 不可审批', 409)
-        run.approved_by = getattr(request.user, 'username', 'unknown')
-        run.trigger_mode = 'approved'
-        run.status = 'prechecking'
-        run.save(update_fields=['approved_by', 'trigger_mode', 'status'])
+        claimed = PlaybookRun.objects.filter(pk=run.pk, status='pending_approval').update(
+            approved_by=request.user.username, trigger_mode='approved', status='prechecking')
+        if not claimed:
+            return self.err('CONFLICT', '当前执行已离开待审批状态', 409)
         _run_async(run.run_id)
         return self.ok(run_id=run.run_id, status='prechecking')
 

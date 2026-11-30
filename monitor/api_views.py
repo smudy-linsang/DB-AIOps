@@ -1009,12 +1009,12 @@ class DatabasePredictionView(JSONResponseMixin, View):
             result.append({
                 'metric_key': pred.metric_key,
                 'resource_name': pred.resource_name,
-                'current_value': float(pred.current_value) if pred.current_value else None,
-                'monthly_growth_rate': float(pred.monthly_growth_rate) if pred.monthly_growth_rate else None,
+                'current_value': float(pred.current_value) if pred.current_value is not None else None,
+                'monthly_growth_rate': float(pred.monthly_growth_rate) if pred.monthly_growth_rate is not None else None,
                 'predicted_warn_date': pred.predicted_warn_date.isoformat() if pred.predicted_warn_date else None,
                 'predicted_crit_date': pred.predicted_crit_date.isoformat() if pred.predicted_crit_date else None,
                 'model_used': pred.model_used,
-                'confidence': float(pred.confidence) if pred.confidence else None,
+                'confidence': float(pred.confidence) if pred.confidence is not None else None,
                 'recommendation': pred.recommendation,
                 'generated_at': pred.generated_at.isoformat() if pred.generated_at else None
             })
@@ -4096,12 +4096,12 @@ class CapacityOverviewView(JSONResponseMixin, View):
                 pred_item = {
                     'metric_key': pred.metric_key,
                     'resource_name': pred.resource_name,
-                    'current_value': float(pred.current_value) if pred.current_value else None,
-                    'monthly_growth_rate': float(pred.monthly_growth_rate) if pred.monthly_growth_rate else None,
+                    'current_value': float(pred.current_value) if pred.current_value is not None else None,
+                    'monthly_growth_rate': float(pred.monthly_growth_rate) if pred.monthly_growth_rate is not None else None,
                     'predicted_warn_date': pred.predicted_warn_date.isoformat() if pred.predicted_warn_date else None,
                     'predicted_crit_date': pred.predicted_crit_date.isoformat() if pred.predicted_crit_date else None,
                     'model_used': pred.model_used,
-                    'confidence': float(pred.confidence) if pred.confidence else None,
+                    'confidence': float(pred.confidence) if pred.confidence is not None else None,
                     'recommendation': pred.recommendation,
                 }
                 db_data['predictions'].append(pred_item)
@@ -4167,25 +4167,16 @@ class CapacityPredictNowView(JSONResponseMixin, View):
             # 保存预测结果
             engine.save_predictions(report)
 
-            # 格式化返回
-            result = []
-            for metric_name, metric_result in report.get('metrics', {}).items():
-                if 'error' not in metric_result:
-                    result.append({
-                        'metric_key': metric_name,
-                        'resource_name': metric_result.get('resource_name', ''),
-                        'current_value': metric_result.get('current_value'),
-                        'monthly_growth_rate': metric_result.get('monthly_growth_rate'),
-                        'predicted_warn_date': metric_result.get('predicted_warn_date'),
-                        'predicted_crit_date': metric_result.get('predicted_crit_date'),
-                        'model_used': metric_result.get('model_used'),
-                        'confidence': metric_result.get('confidence'),
-                        'recommendation': metric_result.get('recommendation', ''),
-                    })
+            saved_keys = [key for key, item in report['metrics'].items() if 'error' not in item]
+            result = list(PredictionResult.objects.filter(
+                config=config, metric_key__in=saved_keys, resource_name='',
+            ).values('metric_key', 'resource_name', 'current_value', 'monthly_growth_rate',
+                     'predicted_warn_date', 'predicted_crit_date', 'model_used', 'confidence', 'recommendation'))
 
             return self.json_response({
                 'config_id': config_id,
                 'predictions': result,
+                'unavailable': {key: item['error'] for key, item in report['metrics'].items() if 'error' in item},
                 'alerts': report.get('alerts', []),
                 'generated_at': timezone.now().isoformat(),
             })

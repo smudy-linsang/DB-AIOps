@@ -1,0 +1,10 @@
+{
+  "freshness": "最近采集失败，同时标记上一次成功样本过期",
+  "dailyPeaks": 7,
+  "currentPeak": 69,
+  "model": "linear",
+  "warningDate": "2026-12-01",
+  "criticalDate": "2026-12-16",
+  "missingTablespace": "至少需要 7 个有采样的日期",
+  "pageErrors": 0
+}

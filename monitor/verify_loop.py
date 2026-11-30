@@ -88,7 +88,7 @@ class VerificationEvidence:
             usable = math.isfinite(number)
         except (TypeError, ValueError, OverflowError):
             usable = False
-        if at is None or at < self.since or now - at > self.max_age or not usable:
+        if at is None or not self.since <= at <= now or now - at > self.max_age or not usable:
             report['missing_checks'] += 1
             report['stable_samples'] = 0
             return False
@@ -228,6 +228,12 @@ def _monitor_impl(payload: dict):
     # Collector sampling can be slower than polling; repeated reads are not samples.
     max_age = max(30, 2 * (inc.config.collect_interval_sec or 60)) if source in ('collector', 'golden') else 60
     evidence = VerificationEvidence(metric, expr, source, since, window, need_stable, max_age, obj)
+    if source == 'ash' and metric == 'blocked_sessions':
+        before = inc.events.filter(config_id=inc.config_id, signal='blocked_session',
+                                   occurred_at__lte=run.started_at or since).order_by('-occurred_at', '-pk').first()
+        if before:
+            evidence.report['before'] = {'value': before.value, 'at': before.occurred_at.isoformat(),
+                                         'event_uid': before.event_uid}
     deadline = since + timedelta(seconds=window)
     while timezone.now() < deadline:
         try:

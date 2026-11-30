@@ -531,11 +531,8 @@ def generate_incident_plans(incident, rca_diagnoses: list, plan_draft: dict = No
                     or SIGNAL_PLAYBOOK_REF.get(signal))
 
     # 阻塞链参数(kill 目标)
-    blocker_id = None
-    if incident.events.exists():
-        chains = (incident.events.first().detail or {}).get('chains', [])
-        if chains:
-            blocker_id = chains[0].get('blocker')
+    from monitor.lock_evidence import incident_lock_evidence, single_root
+    blocker_id = single_root(incident_lock_evidence(incident)) if playbook_ref == 'PB-LOCK-KILL-BLOCKER' else None
 
     tmpl = PLAN_TEMPLATES.get(top_rule) or PLAN_TEMPLATES.get('_default', {})
     scenarios = tmpl.get('scenarios', {})
@@ -572,7 +569,8 @@ def generate_incident_plans(incident, rca_diagnoses: list, plan_draft: dict = No
             'scenario': scen_key,
             'name': f"[{meta['name_prefix']}] {scen.get('description', tmpl.get('title', '处置'))}",
             'risk_level': scen.get('risk_level', meta['risk_level']),
-            'playbook_ref': playbook_ref,
+            'playbook_ref': (None if playbook_ref == 'PB-LOCK-KILL-BLOCKER'
+                             and (scen_key == 'conservative' or not blocker_id) else playbook_ref),
             'steps': steps,
             'rollback': [s for s in (scen.get('rollback', []) or []) if s],
             'verify': verify,
