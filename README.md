@@ -1,8 +1,8 @@
-# DB-AIOps 数据库智能运维平台 v2.6
+# DB-AIOps 数据库智能运维平台 v3.0
 
 🛡️ **全能型数据库智能运维平台** - 支持 Oracle, MySQL, PostgreSQL, 达梦，Gbase8a, TDSQL
 
-> **版本说明**：当前版本号以 `dbmonitor/version.py` 为**单一版本源**（现为 `2.6.0`），
+> **版本说明**：当前版本号以 `dbmonitor/version.py` 为**单一版本源**（现为 `3.0.0`），
 > 由 `scripts/check_doc_version.py` 在 CI 中机械校验，禁止文档与代码版本漂移。
 >
 > **能力边界诚实声明**：下文标注 `【未实现】` 的能力目前仅有设计稿或部分实现，
