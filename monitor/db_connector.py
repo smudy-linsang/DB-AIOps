@@ -271,6 +271,7 @@ class DbConnector:
                 password=password,
                 database=database,
                 connect_timeout=10,
+                application_name='dbaiops-target',
                 options=f'-c statement_timeout={int(timeout_ms)}', **tls_options,
             )
             try:

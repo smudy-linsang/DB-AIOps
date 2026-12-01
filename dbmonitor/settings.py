@@ -242,9 +242,12 @@ DATABASES = {
         # 非生产环境置 CONN_MAX_AGE>0 会让线程退出后的 DatabaseWrapper 引用环滞留
         # PostgreSQL 连接直至 Gen-2 GC 才释放，并发请求下会打满 max_connections=100。
         'CONN_MAX_AGE': int(os.environ.get('DB_CONN_MAX_AGE', 60 if IS_PRODUCTION else 0)),
+        'CONN_HEALTH_CHECKS': True,
         'OPTIONS': {
             'connect_timeout': 10,
             'application_name': 'db_monitor',
+            'sslmode': os.environ.get('PLATFORM_DB_SSLMODE', 'prefer'),
+            **({'sslrootcert': os.environ['PLATFORM_DB_CA_FILE']} if os.environ.get('PLATFORM_DB_CA_FILE') else {}),
         },
     }
 }
@@ -256,6 +259,9 @@ ES_PORT = int(os.environ.get('ES_PORT', '9200'))
 ES_URL = os.environ.get('ES_URL', f'http://{ES_HOST}:{ES_PORT}')
 
 # TimescaleDB 配置（监控指标时序存储）
+PLATFORM_DB_SSLMODE = os.environ.get('PLATFORM_DB_SSLMODE', 'prefer')
+PLATFORM_DB_CA_FILE = os.environ.get('PLATFORM_DB_CA_FILE', '')
+HA_WEB_READINESS = os.environ.get('HA_WEB_READINESS', 'False').lower() in ('true', '1', 'yes')
 TIMESCALEDB_ENABLED = os.environ.get('TIMESCALEDB_ENABLED', 'True').lower() in ('true', '1', 'yes')
 
 # TimescaleDB 连接配置（Docker TimescaleDB 容器）
@@ -287,7 +293,13 @@ TIMESCALEDB_COMPRESSION_INTERVAL = os.environ.get('TIMESCALEDB_COMPRESSION_INTER
 # ============================================================================
 REDIS_URL = os.environ.get(
     'REDIS_URL', '' if IS_PRODUCTION else 'redis://localhost:6379/0')
-if IS_PRODUCTION and not REDIS_URL:
+REDIS_SENTINELS = tuple(x.strip() for x in os.environ.get('REDIS_SENTINELS', '').split(',') if x.strip())
+REDIS_SENTINEL_SERVICE = os.environ.get('REDIS_SENTINEL_SERVICE', 'dbaiops')
+REDIS_PASSWORD = os.environ.get('REDIS_PASSWORD', '')
+REDIS_SENTINEL_PASSWORD = os.environ.get('REDIS_SENTINEL_PASSWORD', '')
+if IS_PRODUCTION and REDIS_SENTINELS and not (REDIS_PASSWORD and REDIS_SENTINEL_PASSWORD):
+    raise ValueError('生产 Sentinel 连接必须配置 Redis 和 Sentinel 认证')
+if IS_PRODUCTION and not (REDIS_URL or REDIS_SENTINELS):
     raise ValueError('生产环境必须配置 REDIS_URL（多 worker 共享认证与限流状态）')
 # 生产环境（gunicorn 多 worker）必须使用 Redis 缓存，否则 Token 认证无法跨 worker 共享
 if ENVIRONMENT in ('production', 'test'):
@@ -298,8 +310,9 @@ else:
 if USE_REDIS_CACHE:
     CACHES = {
         'default': {
-            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
-            'LOCATION': REDIS_URL,
+            'BACKEND': ('monitor.redis_client.SentinelRedisCache' if REDIS_SENTINELS
+                        else 'django.core.cache.backends.redis.RedisCache'),
+            'LOCATION': REDIS_URL or 'redis://sentinel-managed/0',
             'TIMEOUT': 300,
         }
     }
@@ -434,6 +447,10 @@ WECOM_AGENT_ID = os.environ.get('WECOM_AGENT_ID', '')
 COLLECT_TIMEOUT_SEC = int(os.environ.get('COLLECT_TIMEOUT_SEC', 60))
 # 并发采集线程数
 COLLECT_WORKERS = int(os.environ.get('COLLECT_WORKERS', 20))
+MONITOR_SHARD_COUNT = int(os.environ.get('MONITOR_SHARD_COUNT', 1))
+MONITOR_DISPATCH_INTERVAL_SEC = int(os.environ.get('MONITOR_DISPATCH_INTERVAL_SEC', 2))
+SENTINEL_WORKERS = int(os.environ.get('SENTINEL_WORKERS', 16))
+
 # 采集间隔（秒）
 COLLECT_INTERVAL_SEC = int(os.environ.get('COLLECT_INTERVAL_SEC', 60))
 

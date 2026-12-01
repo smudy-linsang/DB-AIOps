@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import random
+import signal
 import socket
 import threading
 import time
@@ -11,7 +13,7 @@ import uuid
 from datetime import timedelta, timezone as dt_timezone
 from typing import Callable, Optional
 
-from django.db import IntegrityError, close_old_connections, connection, transaction
+from django.db import IntegrityError, InterfaceError, OperationalError, close_old_connections, connection, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -70,6 +72,7 @@ class ProcessLeaseGuard:
     def acquire(self) -> bool:
         """原子领取空闲/过期租约；冲突返回 False。"""
         for _ in range(3):
+            began_at = time.monotonic()
             try:
                 with transaction.atomic():
                     now = _database_now()
@@ -100,7 +103,7 @@ class ProcessLeaseGuard:
                         return False
                 self._lease_pk = lease.pk
                 self.fencing_token = lease.fencing_token
-                self._local_deadline = time.monotonic() + self.ttl_sec
+                self._local_deadline = began_at + self.ttl_sec
                 return True
             except IntegrityError:
                 # 两个首次启动者同时创建唯一行时，输家重读已提交的租约。
@@ -121,6 +124,7 @@ class ProcessLeaseGuard:
 
     def renew(self) -> bool:
         """仅未过期的当前 owner/token 可以续租，阻断暂停进程复活。"""
+        began_at = time.monotonic()
         with transaction.atomic():
             now = _database_now()
             updated = ProcessLease.objects.filter(
@@ -134,7 +138,7 @@ class ProcessLeaseGuard:
                 metadata={'pid': os.getpid(), 'host': socket.gethostname()},
             )
         if updated:
-            self._local_deadline = time.monotonic() + self.ttl_sec
+            self._local_deadline = began_at + self.ttl_sec
         return bool(updated)
 
     def _renew_loop(self):
@@ -192,3 +196,32 @@ class ProcessLeaseGuard:
     def __exit__(self, exc_type, exc, tb):
         self.release()
         return False
+
+
+def run_leased(command, role, shard_key, standby, run):
+    """Run the existing daemon under one lease. Standbys remain alive while waiting."""
+    def terminate(_signum, _frame):
+        raise SystemExit(0)
+
+    is_main_thread = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGTERM, terminate) if is_main_thread else None
+    try:
+        while True:
+            guard = ProcessLeaseGuard(role, shard_key)
+            try:
+                guard.start()
+            except Exception as exc:
+                if not standby or not isinstance(exc, (LeaseUnavailable, OperationalError, InterfaceError)):
+                    raise
+                logger.debug('等待租约 %s/%s (%s)', role, shard_key, type(exc).__name__)
+                close_old_connections()
+                time.sleep(random.uniform(1, 3))
+                continue
+            command._leader = guard
+            try:
+                return run()
+            finally:
+                guard.release()
+    finally:
+        if is_main_thread:
+            signal.signal(signal.SIGTERM, previous)

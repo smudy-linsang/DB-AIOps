@@ -1,0 +1,61 @@
+# Synthetic capacity targets for the isolated v3.0.1 rehearsal only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pg-target
+spec:
+  clusterIP: None
+  selector: {app: pg-target}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: target-fixture
+data:
+  init.sql: |
+    SELECT format('CREATE DATABASE lab%1$s WITH TEMPLATE template0 STRATEGY FILE_COPY', lpad(i::text, 3, '0')) FROM generate_series(0,199) AS i
+    \gexec
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: pg-target
+spec:
+  serviceName: pg-target
+  replicas: 6
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {app: pg-target}
+  template:
+    metadata:
+      labels: {app: pg-target}
+    spec:
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          nodeTaintsPolicy: Honor
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: {app: pg-target}
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          args: ["postgres", "-c", "max_connections=250", "-c", "shared_buffers=32MB", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "wal_level=minimal", "-c", "max_wal_senders=0"]
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: dbaiops-platform, key: DB_MONITOR_SECRET_KEY}
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "lab199"]
+            periodSeconds: 3
+          volumeMounts:
+            - {name: sql, mountPath: /docker-entrypoint-initdb.d}
+            - {name: data, mountPath: /var/lib/postgresql/data}
+      volumes:
+        - name: sql
+          configMap: {name: target-fixture}
+        - name: data
+          emptyDir: {}

@@ -178,28 +178,12 @@ def _eval_recover(expr: str, value) -> bool:
     return {'==': v == n, '>=': v >= n, '<=': v <= n, '>': v > n, '<': v < n}.get(op, False)
 
 
-def run_verify(payload: dict):
-    """cg_verify 消费入口。派生后台线程做监视, 立即返回让消费者可 XACK。"""
-    import threading
-    t = threading.Thread(target=_monitor, args=(payload,), daemon=True,
-                         name=f"verify-{payload.get('playbook_run_id', '')}")
-    t.start()
+def run_verify(payload: dict, stop_event=None):
+    """Keep the stream entry pending until verification ends."""
+    _monitor_impl(payload, stop_event)
 
 
-def _monitor(payload: dict):
-    """阻塞式监视循环(后台线程)。"""
-    from django.db import close_old_connections, connection as dj_conn
-    close_old_connections()
-    try:
-        _monitor_impl(payload)
-    finally:
-        try:
-            dj_conn.close()
-        except Exception:
-            pass
-
-
-def _monitor_impl(payload: dict):
+def _monitor_impl(payload: dict, stop_event=None):
     from django.utils.dateparse import parse_datetime
     from monitor import degrade
     from monitor.models import PlaybookRun
@@ -249,7 +233,11 @@ def _monitor_impl(payload: dict):
             return
         if not PlaybookRun.objects.filter(pk=run.pk, status='verifying').update(verify_result=evidence.result(now)):
             return
-        time.sleep(min(interval, max(0, (deadline - timezone.now()).total_seconds())))
+        wait = min(interval, max(0, (deadline - timezone.now()).total_seconds()))
+        if stop_event is None:
+            time.sleep(wait)
+        elif stop_event.wait(wait):
+            raise InterruptedError('验证工作进程停止，留待接管')
 
     _on_timeout(inc, run, evidence.result(timezone.now(), False))
 

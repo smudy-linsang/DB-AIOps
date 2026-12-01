@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   Table, Tag, Space, Button, Input, Select, Card,
@@ -14,7 +14,7 @@ import {
   ArrowUpOutlined, ArrowDownOutlined, SyncOutlined,
   InfoCircleOutlined, FireOutlined, EditOutlined
 } from '@ant-design/icons'
-import { databaseAPI, alertAPI, collectTemplateAPI } from '../services/api'
+import { databaseAPI, collectTemplateAPI } from '../services/api'
 import { PermissionGuard } from '../components/AuthGuard'
 import { CollectionStatusTag } from '../components/CollectionHealth'
 import { errorText } from '../utils/experience'
@@ -113,41 +113,29 @@ const getHealthLevel = (score) => {
 }
 
 // 缓存配置
-const CACHE_CONFIG = {
-  status: { ttl: 30000, key: 'db_status_' },   // 30秒
-  health: { ttl: 300000, key: 'db_health_' },  // 5分钟
-  alerts: { ttl: 60000, key: 'db_alerts_' }    // 1分钟
-}
-
-// 简单缓存实现
-const cache = new Map()
-
-const getCachedData = (key, ttl) => {
-  const cached = cache.get(key)
-  if (cached && Date.now() - cached.timestamp < ttl) {
-    return cached.data
-  }
-  return null
-}
-
-const setCachedData = (key, data) => {
-  cache.set(key, { data, timestamp: Date.now() })
-}
-
 const DatabaseList = () => {
   const navigate = useNavigate()
   const { message, modal } = AntApp.useApp()
   const [databases, setDatabases] = useState([])
   const [initialLoading, setInitialLoading] = useState(true)
   const [loading, setLoading] = useState(false)
-  const [refreshing, setRefreshing] = useState(false)
-  const [dbDetails, setDbDetails] = useState({}) // 存储每个数据库的详细信息
   const [lastRefresh, setLastRefresh] = useState(null)
   const [autoRefresh, setAutoRefresh] = useState(false)
   const [autoRefreshInterval, setAutoRefreshInterval] = useState(30) // 秒
-  const autoRefreshTimerRef = useRef(null)
-  const abortControllerRef = useRef(null)
-  const lastFetchTimeRef = useRef(0)  // 防抖：记录上次 fetchAllDetails 时间
+  const requestInFlight = useRef(null)
+
+  const dbDetails = useMemo(() => Object.fromEntries(databases.map(db => {
+    const summary = db.summary || {}
+    return [db.id, {
+      status: db.collection?.state === 'stale' ? 'STALE' : db.status || 'UNKNOWN',
+      collectedAt: db.last_collect_time,
+      healthScore: summary.health_score ?? null,
+      healthLevel: getHealthLevel(summary.health_score),
+      alertCount: summary.active_alerts ?? 0,
+      criticalAlerts: summary.critical_alerts ?? 0,
+      metrics: summary.metrics || {},
+    }]
+  })), [databases])
 
   const [filters, setFilters] = useState({
     search: '',
@@ -216,13 +204,20 @@ const DatabaseList = () => {
 
   // 获取数据库列表与采集模板列表
   const fetchDatabases = useCallback(async () => {
+    while (requestInFlight.current) {
+      // Changes to instance settings must trigger a fresh response after an existing poll.
+      await requestInFlight.current
+    }
+    let release
+    requestInFlight.current = new Promise(resolve => { release = resolve })
     setLoading(true)
     try {
       const [dbRes, tplRes] = await Promise.all([
-        databaseAPI.list(),
+        databaseAPI.list({ summary: 1 }),
         collectTemplateAPI.list().catch(() => ({ templates: [] }))
       ])
       setDatabases(dbRes?.databases || [])
+      setLastRefresh(dayjs())
       setCollectTemplates(tplRes?.templates || [])
     } catch (error) {
       console.error('获取数据失败:', error)
@@ -230,6 +225,8 @@ const DatabaseList = () => {
     } finally {
       setLoading(false)
       setInitialLoading(false)
+      requestInFlight.current = null
+      release()
     }
   }, [message])
 
@@ -495,166 +492,17 @@ const DatabaseList = () => {
     })
   }
 
-  // 获取单个数据库的状态
-  const fetchDbStatus = useCallback(async (dbId) => {
-    const cacheKey = `${CACHE_CONFIG.status.key}${dbId}`
-    const cached = getCachedData(cacheKey, CACHE_CONFIG.status.ttl)
-    if (cached) return cached
-
-    try {
-      const data = await databaseAPI.getStatus(dbId)
-      setCachedData(cacheKey, data)
-      return data
-    } catch (err) {
-      return null
-    }
-  }, [])
-
-  // 获取单个数据库的健康评分
-  const fetchDbHealth = useCallback(async (dbId) => {
-    const cacheKey = `${CACHE_CONFIG.health.key}${dbId}`
-    const cached = getCachedData(cacheKey, CACHE_CONFIG.health.ttl)
-    if (cached) return cached
-
-    try {
-      const data = await databaseAPI.getHealth(dbId)
-      setCachedData(cacheKey, data)
-      return data
-    } catch (err) {
-      return null
-    }
-  }, [])
-
-  // 获取单个数据库的告警
-  const fetchDbAlerts = useCallback(async (dbId) => {
-    const cacheKey = `${CACHE_CONFIG.alerts.key}${dbId}`
-    const cached = getCachedData(cacheKey, CACHE_CONFIG.alerts.ttl)
-    if (cached) return cached
-
-    try {
-      const data = await alertAPI.getByDatabase(dbId)
-      setCachedData(cacheKey, data)
-      return data
-    } catch (err) {
-      return { alerts: [] }
-    }
-  }, [])
-
-  // 批量获取所有数据库的详细信息 (支持 AbortController 取消 + 防抖)
-  const fetchAllDetails = useCallback(async (force = false) => {
-    if (databases.length === 0) return
-
-    // 防抖：5 秒内不重复请求（手动刷新除外）
-    const now = Date.now()
-    if (!force && now - lastFetchTimeRef.current < 5000) {
-      return
-    }
-    lastFetchTimeRef.current = now
-
-    // 取消上一次请求
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort()
-    }
-    const controller = new AbortController()
-    abortControllerRef.current = controller
-
-    setRefreshing(true)
-    const detailsMap = {}
-
-    // 并行获取所有数据库的状态、健康分、告警
-    const promises = databases.map(async (db) => {
-      if (controller.signal.aborted) return
-      try {
-        const [status, health, alerts] = await Promise.all([
-          fetchDbStatus(db.id),
-          fetchDbHealth(db.id),
-          fetchDbAlerts(db.id)
-        ])
-
-        // 提取关键指标
-        const metrics = status?.metrics || {}
-        const healthScores = health?.scores || []
-        const latestHealth = healthScores.length > 0 ? healthScores[0] : null
-        const alertList = alerts?.alerts || []
-        const activeAlerts = alertList.filter(a => a.status === 'active' || a.status === 'acknowledged')
-
-        detailsMap[db.id] = {
-          status: db.collection?.state === 'stale' ? 'STALE'
-            : status?.status || db.status || 'UNKNOWN',
-          collectedAt: status?.collected_at,
-          healthScore: latestHealth?.total_score,
-          healthLevel: getHealthLevel(latestHealth?.total_score),
-          alertCount: activeAlerts.length,
-          criticalAlerts: activeAlerts.filter(a => a.severity === 'critical').length,
-          metrics: {
-            cpu: metrics.cpu_usage || metrics.cpu || null,
-            connections: metrics.threads_connected || metrics.session_count || metrics.num_backends || metrics.active_sessions || null,
-            maxConnections: metrics.max_connections || metrics.max_sessions || null,
-            tablespacePercent: metrics.tablespace_percent || metrics.tablespace_used_percent || null,
-            qps: metrics.qps || metrics.queries_per_second || metrics.select_count || null,
-            tps: metrics.tps || metrics.transactions || metrics.xact_commit || null
-          }
-        }
-      } catch (err) {
-        if (err?.name === 'AbortError' || controller.signal.aborted) return
-        console.error(`获取数据库 ${db.id} 详情失败:`, err)
-        detailsMap[db.id] = {
-          status: 'UNKNOWN',
-          healthScore: null,
-          alertCount: 0,
-          criticalAlerts: 0,
-          metrics: {}
-        }
-      }
-    })
-
-    try {
-      await Promise.all(promises)
-    } catch (e) {
-      if (e?.name !== 'AbortError') console.error('批量获取详情异常:', e)
-    }
-
-    if (!controller.signal.aborted) {
-      setDbDetails(detailsMap)
-      setLastRefresh(dayjs())
-    }
-    setRefreshing(false)
-  }, [databases, fetchDbStatus, fetchDbHealth, fetchDbAlerts])
-
-  // 初始加载
   useEffect(() => {
     fetchDatabases()
   }, [fetchDatabases])
 
-  // 数据库列表加载后获取详情 (首次加载 force=true)
   useEffect(() => {
-    if (databases.length > 0) {
-      fetchAllDetails(true)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [databases])
-
-  // 自动刷新 (force=false, 受防抖限制)
-  useEffect(() => {
-    if (autoRefresh) {
-      autoRefreshTimerRef.current = setInterval(() => {
-        fetchAllDetails(false)
-      }, autoRefreshInterval * 1000)
-    }
-    return () => {
-      if (autoRefreshTimerRef.current) {
-        clearInterval(autoRefreshTimerRef.current)
-      }
-    }
-  }, [autoRefresh, autoRefreshInterval])
-
-  // 手动刷新 (force=true 绕过防抖)
-  const handleRefresh = useCallback(() => {
-    // 清除缓存
-    cache.clear()
-    lastFetchTimeRef.current = 0
-    fetchDatabases()
-  }, [fetchDatabases])
+    if (!autoRefresh) return undefined
+    const timer = setInterval(() => {
+      if (!requestInFlight.current) fetchDatabases()
+    }, autoRefreshInterval * 1000)
+    return () => clearInterval(timer)
+  }, [autoRefresh, autoRefreshInterval, fetchDatabases])
 
   // 计算优先级分数（用于排序）
   const getPriorityScore = useCallback((db) => {
@@ -1147,8 +995,8 @@ const DatabaseList = () => {
                 size="small"
               />
               <Button
-                icon={<SyncOutlined spin={refreshing} />}
-                onClick={handleRefresh}
+                icon={<SyncOutlined spin={loading} />}
+                onClick={fetchDatabases}
                 loading={loading}
               >
                 刷新

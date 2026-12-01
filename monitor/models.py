@@ -147,6 +147,10 @@ class MonitorLog(models.Model):
     class Meta:
         verbose_name = "监控日志"
         verbose_name_plural = "监控日志列表"
+        indexes = [
+            models.Index(fields=['config', '-create_time', '-id'], name='monlog_config_latest_idx'),
+            models.Index(fields=['config', 'status', '-create_time', '-id'], name='monlog_status_latest_idx'),
+        ]
 
 
 # ==========================================

@@ -19,6 +19,7 @@ Author: DB-AIOps Team
 """
 
 import json
+import math
 import logging
 from datetime import datetime, timedelta
 from typing import Optional
@@ -187,6 +188,25 @@ class LogoutView(JSONResponseMixin, View):
         })
 
 
+def _inventory_metrics(raw):
+    try:
+        data = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    keys = {
+        'cpu': ('cpu_usage', 'cpu'),
+        'connections': ('active_connections', 'threads_connected', 'session_count', 'num_backends', 'active_sessions'),
+        'maxConnections': ('max_connections', 'max_sessions'),
+        'tablespacePercent': ('tablespace_percent', 'tablespace_used_percent'),
+        'qps': ('qps', 'queries_per_second', 'select_count'),
+        'tps': ('tps', 'transactions', 'xact_commit'),
+    }
+    return {label: next((data[key] for key in aliases if type(data.get(key)) in (int, float)
+                         and math.isfinite(data[key])), None) for label, aliases in keys.items()}
+
+
 class DatabaseListView(JSONResponseMixin, View):
     """数据库配置列表 API"""
     
@@ -202,7 +222,7 @@ class DatabaseListView(JSONResponseMixin, View):
         """
         # 获取用户可见的数据库ID列表（RBAC 数据范围过滤）
 
-        from monitor.collection_health import collection_state, with_collection_times
+        from monitor import appconf
 
         # BUG-135: 此前硬过滤 is_active=True，被停用的实例从列表里彻底消失 ——
         # 前端把「启停监控」开关关掉后该行就不见了，再也无法重新启用。
@@ -216,7 +236,40 @@ class DatabaseListView(JSONResponseMixin, View):
         # __system__ 就冒到了实例列表和导航树里。必须显式排除。
         configs = configs.exclude(name=SYSTEM_CONFIG_NAME)
 
+        summary = request.GET.get('summary') == '1'
+        include_metrics = summary and has_permission(request.user, Perm.DATABASES_VIEW)
+
+        def build():
+            return self._inventory(configs, summary, include_metrics)
+
+        if summary and appconf.get('HA_WEB_READINESS'):
+            from monitor.inventory_cache import cached_inventory
+            return cached_inventory(configs, include_metrics, build, request.headers.get('Accept-Encoding', ''))
+        return build()
+
+    def _inventory(self, configs, summary, include_metrics):
+        from django.db.models import Count, OuterRef, Subquery
+        from monitor.collection_health import collection_state, with_collection_times
+        from monitor.models import HealthScore
+
         configs = with_collection_times(configs)
+        if summary:
+            score = HealthScore.objects.filter(config_id=OuterRef('pk')).order_by('-score_date')
+            alerts = (AlertLog.objects.filter(config_id=OuterRef('pk'), status__in=('active', 'acknowledged'))
+                      .order_by().values('config_id').annotate(
+                          active=Count('pk'), critical=Count('pk', filter=Q(severity='critical'))))
+            configs = configs.annotate(
+                summary_score=Subquery(score.values('total_score')[:1]),
+                summary_grade=Subquery(score.values('grade')[:1]),
+                summary_alerts=Subquery(alerts.values('active')),
+                summary_critical=Subquery(alerts.values('critical')),
+            )
+        if include_metrics:
+            samples = MonitorLog.objects.filter(config_id=OuterRef('pk'), status='UP').order_by('-create_time', '-pk')
+            configs = configs.annotate(summary_sample=Subquery(samples.values('message')[:1]))
+        # No encrypted credentials or unused instance options enter the list query.
+        configs = configs.only('name', 'db_type', 'host', 'port', 'service_name', 'is_active',
+                               'collect_interval_sec', 'template_name', 'create_time')
         now = timezone.now()
 
         result = []
@@ -236,7 +289,15 @@ class DatabaseListView(JSONResponseMixin, View):
                 'last_collect_time': config.latest_collect_time.isoformat() if config.latest_collect_time else None,
                 'create_time': config.create_time.isoformat() if config.create_time else None
             })
-        
+            if summary:
+                result[-1]['summary'] = {
+                    'health_score': config.summary_score,
+                    'health_grade': config.summary_grade,
+                    'active_alerts': config.summary_alerts or 0,
+                    'critical_alerts': config.summary_critical or 0,
+                    'metrics': _inventory_metrics(config.summary_sample) if include_metrics else {},
+                }
+
         return self.json_response({
             'total': len(result),
             'databases': result

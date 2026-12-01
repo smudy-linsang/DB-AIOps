@@ -13,15 +13,19 @@ class Command(BaseCommand):
     help = "Phase 6A 哨兵进程: 秒级探活 + ASH-lite 会话采样"
 
     def add_arguments(self, parser):
+        parser.add_argument('--shard-index', type=int)
+        parser.add_argument('--standby', action='store_true')
         parser.add_argument('--once', action='store_true',
                             help='对每个实例执行一次探活+采样后退出(调试)')
 
     def handle(self, *args, **options):
-        from monitor.process_lease import LeaseUnavailable, ProcessLeaseGuard
+        from monitor.process_lease import LeaseUnavailable, run_leased
+        from monitor.work_shards import WorkShard
+        self.shard = WorkShard(options.get('shard_index'))
         try:
-            with ProcessLeaseGuard('sentinel') as leader:
-                self._leader = leader
-                return self._handle(*args, **options)
+            return run_leased(self, 'sentinel', self.shard.key,
+                              options.get('standby') and not options.get('once'),
+                              lambda: self._handle(*args, **options))
         except LeaseUnavailable as exc:
             raise CommandError(str(exc)) from exc
 
@@ -30,14 +34,14 @@ class Command(BaseCommand):
             self.stdout.write("SENTINEL_ENABLED=False, 退出")
             return
 
-        from monitor.sentinel import InstanceSentinel, SentinelManager
+        from monitor.sentinel import InstanceSentinel, PooledSentinelManager, SentinelManager
         from monitor.redis_bus import ensure_groups
-        ensure_groups()
-
+        # The pipeline owns consumer group creation. Temporary Redis loss must not stop sampling.
         if options.get('once'):
+            ensure_groups()
             from monitor.models import DatabaseConfig
             print(f"[{datetime.datetime.now()}] 哨兵单轮模式 (--once)")
-            for cfg in DatabaseConfig.objects.filter(is_active=True):
+            for cfg in self.shard.restrict(DatabaseConfig.objects.filter(is_active=True)):
                 if cfg.db_type not in ('mysql', 'tdsql', 'gbase', 'pgsql', 'oracle', 'dm'):
                     continue
                 s = InstanceSentinel(cfg)
@@ -53,7 +57,7 @@ class Command(BaseCommand):
             return
 
         print(f"[{datetime.datetime.now()}] 哨兵进程启动")
-        mgr = SentinelManager()
+        mgr = PooledSentinelManager(self.shard, self._leader) if self.shard.count > 1 else SentinelManager()
         self._leader.on_lost = mgr.stop
         try:
             mgr.run()

@@ -9,7 +9,7 @@
 - 仅保留 Command 调度器逻辑
 """
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import json
 import logging
@@ -20,9 +20,11 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
-from django.db.models import OuterRef, Subquery
+from django.db.models import F, OuterRef, Subquery
 from django.utils import timezone
 
+from monitor import appconf
+from monitor.work_shards import WorkShard
 from monitor.alert_manager import AlertManager
 from monitor.alert_engine import AlertEngine  # Phase 3 智能告警引擎
 from monitor.baseline_engine import BaselineEngine
@@ -102,12 +104,18 @@ class Command(BaseCommand):
             help='只执行一轮采集后退出（调试/手动触发用）',
         )
 
+        parser.add_argument('--shard-index', type=int)
+        parser.add_argument('--standby', action='store_true')
+
     def handle(self, *args, **options):
-        from monitor.process_lease import LeaseUnavailable, ProcessLeaseGuard
+        from monitor.process_lease import LeaseUnavailable, run_leased
+        self.shard = WorkShard(options.get('shard_index'))
+        if USE_CELERY and self.shard.count > 1:
+            raise CommandError('分片采集使用进程内有界线程池，请关闭 MONITOR_USE_CELERY')
         try:
-            with ProcessLeaseGuard('collector') as leader:
-                self._leader = leader
-                return self._handle(*args, **options)
+            return run_leased(self, 'collector', self.shard.key,
+                              options.get('standby') and not options.get('once'),
+                              lambda: self._handle(*args, **options))
         except LeaseUnavailable as exc:
             raise CommandError(str(exc)) from exc
 
@@ -144,25 +152,31 @@ class Command(BaseCommand):
         scheduler = BlockingScheduler()
         self._leader.on_lost = lambda: (
             scheduler.shutdown(wait=False) if scheduler.running else None)
-        # Dispatch frequently enough to honor the supported 10s per-instance cadence.
-        scheduler.add_job(self.monitor_job, 'interval', seconds=10)
-        # 告警运维：自动升级扫描 + 聚合冲刷（接通 AlertManager 升级/聚合能力）
+        scheduler.add_job(self.monitor_job, 'interval',
+                          seconds=appconf.get('MONITOR_DISPATCH_INTERVAL_SEC'))
         scheduler.add_job(self.alert_housekeeping_job, 'interval', seconds=60)
 
-        # 立即执行一次
-        self.monitor_job()
-
-        try:
-            scheduler.start()
-        except (KeyboardInterrupt, SystemExit):
-            print("\n监控进程已停止")
+        self._pending = {}
+        self._last_heartbeat = 0.0
+        with ThreadPoolExecutor(max_workers=COLLECT_WORKERS, thread_name_prefix='collect') as pool:
+            self._pool = pool
+            try:
+                self.monitor_job()
+                scheduler.start()
+            except (KeyboardInterrupt, SystemExit):
+                if scheduler.running:
+                    scheduler.shutdown(wait=True)
+            finally:
+                self._pool = None
 
     def alert_housekeeping_job(self):
         """周期告警运维：对每个活跃库执行自动升级扫描 + 聚合冲刷。"""
         from monitor.alert_manager import AlertManager
         from monitor.models import DatabaseConfig
-        for cfg in DatabaseConfig.objects.filter(is_active=True):
+        self._leader.assert_leader()
+        for cfg in self.shard.restrict(DatabaseConfig.objects.filter(is_active=True)):
             try:
+                self._leader.assert_leader()
                 am = AlertManager(cfg)
                 n = am.run_escalation_scan()
                 am.flush_expired_aggregations()
@@ -170,7 +184,9 @@ class Command(BaseCommand):
                     print(f"[ALERT-OPS] {cfg.name}: 升级 {n} 条告警")
             except Exception as e:
                 logger.warning("[ALERT-OPS] %s 告警运维失败: %s", cfg.name, e)
-        # W4 自监控：失联组件扫描（复用 AlertManager 告警链路）
+        # 全局扫描只由首分片执行。
+        if self.shard.index != 0:
+            return
         try:
             from monitor.self_monitor import run_heartbeat_check
             res = run_heartbeat_check()
@@ -187,6 +203,8 @@ class Command(BaseCommand):
         if is_worker_thread:
             connection.close_if_unusable_or_obsolete()
         try:
+            if getattr(self, '_leader', None):
+                self._leader.assert_leader()
             checker_class = self.CHECKER_MAP.get(config.db_type)
             if checker_class:
                 checker = checker_class(self)
@@ -237,64 +255,67 @@ class Command(BaseCommand):
                 self.process_result(cfg, 'DOWN', {'error': f'Celery获取结果超时/异常: {str(e)}'})
 
     def _threadpool_job(self, configs):
-        """使用 ThreadPoolExecutor 本地线程采集（回退模式）"""
-        print(f"  [ThreadPool] 并发采集 {len(configs)} 个数据库...")
+        """Run a complete batch for --once without guessing target health from queue latency."""
         with ThreadPoolExecutor(max_workers=min(COLLECT_WORKERS, len(configs))) as executor:
-            futures = {executor.submit(self._run_single_check, cfg): cfg for cfg in configs}
-            for future, cfg in futures.items():
+            for future in as_completed(executor.submit(self._run_single_check, cfg) for cfg in configs):
                 try:
-                    future.result(timeout=COLLECT_TIMEOUT_SEC)
-                except FuturesTimeoutError:
-                    print(f"  [TIMEOUT] [{cfg.name}] 采集超时 ({COLLECT_TIMEOUT_SEC}s)，记录 DOWN")
-                    self.process_result(cfg, 'DOWN', {'error': f'采集超时 {COLLECT_TIMEOUT_SEC}s'})
-                except Exception as e:
-                    print(f"  [{cfg.name}] 采集线程异常：{e}")
-                    self.process_result(cfg, 'DOWN', {'error': f'采集线程异常：{str(e)}'})
+                    future.result()
+                except Exception:
+                    logger.exception('采集任务失败')
+
+    def _available_slots(self):
+        for pk, task in list(self._pending.items()):
+            if task.done():
+                del self._pending[pk]
+                try:
+                    task.result()
+                except Exception:
+                    logger.exception('实例 %s 的采集任务失败', pk)
+        return max(0, COLLECT_WORKERS - len(self._pending))
 
     def monitor_job(self):
-        """统一巡检入口：支持 Celery 异步模式和 ThreadPool 本地模式，支持实例级独立采集周期"""
         self._leader.assert_leader()
-        now = datetime.datetime.now()
         connection.close_if_unusable_or_obsolete()
+        pool = getattr(self, '_pool', None)
+        slots = self._available_slots() if pool and not USE_CELERY else None
 
+        now = timezone.now()
         last_sample = MonitorLog.objects.filter(config_id=OuterRef('pk')).order_by('-create_time', '-pk')
-        all_configs = list(DatabaseConfig.objects.filter(is_active=True).annotate(
+        configs = self.shard.restrict(DatabaseConfig.objects.filter(is_active=True)).annotate(
             last_sample_at=Subquery(last_sample.values('create_time')[:1]),
-        ))
-        if not all_configs:
-            print("  没有活跃的数据库配置，跳过本轮巡检")
-            return
+        ).order_by(F('last_sample_at').asc(nulls_first=True), 'pk')
 
-        # 针对每个库检查是否到达自身设定的采集周期
-        configs_to_check = []
-        for cfg in all_configs:
-            interval = cfg.collect_interval_sec or 60
-            if not cfg.last_sample_at:
-                configs_to_check.append(cfg)
-            else:
-                elapsed = (timezone.now() - cfg.last_sample_at).total_seconds()
-                # 若已流逝时间达到采集周期的 90%，或超过周期，即触发采集
-                if elapsed >= (interval * 0.9):
-                    configs_to_check.append(cfg)
+        # Only pending futures occupy slots. Idle rounds still report process progress.
+        due = []
+        if slots != 0:
+            for cfg in configs:
+                if pool and cfg.pk in self._pending:
+                    continue
+                interval = cfg.collect_interval_sec or 60
+                if cfg.last_sample_at and (now - cfg.last_sample_at).total_seconds() < interval:
+                    continue
+                due.append(cfg)
+                if slots is not None and len(due) >= slots:
+                    break
+        if due and USE_CELERY:
+            self._celery_dispatch_job(due)
+        elif due and pool:
+            for cfg in due:
+                self._pending[cfg.pk] = pool.submit(self._run_single_check, cfg)
+        elif due:
+            self._threadpool_job(due)
 
-        if not configs_to_check:
-            # 均未到期
-            return
-
-        print(f"\n[{now.strftime('%Y-%m-%d %H:%M:%S')}] --- 开始巡检 ({len(configs_to_check)}/{len(all_configs)} 库到期) ---")
-
-        if USE_CELERY:
-            self._celery_dispatch_job(configs_to_check)
-        else:
-            self._threadpool_job(configs_to_check)
-
-        # W4 自监控：本轮采集完成，上报采集器心跳
-        from monitor.self_monitor import report
-        report('collector', {'db_count': len(all_configs), 'checked_count': len(configs_to_check)})
+        beat_at = time.monotonic()
+        if not pool or beat_at - self._last_heartbeat >= 15:
+            from monitor.self_monitor import report
+            report('collector', {'shard': self.shard.key, 'in_flight': len(getattr(self, '_pending', ()))})
+            self._last_heartbeat = beat_at
 
     def process_result(self, config, current_status, data):
         """统一结果处理和告警逻辑（v3.0：Phase 2 智能引擎集成）"""
 
+        if getattr(self, '_leader', None):
+            self._leader.assert_leader()
         from monitor.collection_privacy import minimize_observation
         data = minimize_observation(data)
         # 计数器型指标先算增量, 使其进入 MonitorLog 供检测/验证使用

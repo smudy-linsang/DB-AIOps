@@ -13,15 +13,16 @@ class Command(BaseCommand):
     help = "Phase 6A pipeline_worker: 消费 events/diagnosis/verify 三流"
 
     def add_arguments(self, parser):
+        parser.add_argument('--standby', action='store_true')
         parser.add_argument('--once', action='store_true',
                             help='各流处理一批后退出(调试)')
 
     def handle(self, *args, **options):
-        from monitor.process_lease import LeaseUnavailable, ProcessLeaseGuard
+        from monitor.process_lease import LeaseUnavailable, run_leased
         try:
-            with ProcessLeaseGuard('pipeline') as leader:
-                self._leader = leader
-                return self._handle(*args, **options)
+            return run_leased(self, 'pipeline', 'global',
+                              options.get('standby') and not options.get('once'),
+                              lambda: self._handle(*args, **options))
         except LeaseUnavailable as exc:
             raise CommandError(str(exc)) from exc
 
@@ -39,7 +40,7 @@ class Command(BaseCommand):
 
         print(f"[{datetime.datetime.now()}] pipeline_worker 启动")
         from monitor.pipeline import Pipeline
-        p = Pipeline()
+        p = Pipeline(self._leader)
         self._leader.on_lost = p.stop
         try:
             p.run()

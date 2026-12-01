@@ -12,6 +12,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 from django.db import close_old_connections, connection as dj_conn
@@ -186,19 +187,25 @@ def _ash_mysql_family(cur, db_type='mysql'):
     return out
 
 
-def _ash_pg(cur):
+def _ash_pg(cur, *, scope_database=False):
+    # pg_blocking_pids takes an exclusive lock-manager snapshot. Call it only
+    # for actual lock waiters and evaluate once per row.
+    database_filter = "AND a.datname = current_database() " if scope_database else ""
     cur.execute(
+        "WITH sampled AS MATERIALIZED ("
         "SELECT a.pid AS session_id, a.usename AS user_name, a.client_addr AS client_host, "
         "a.datname AS db_name, a.state AS command, a.state, "
         "a.wait_event_type, a.wait_event, a.application_name AS module, "
         "a.backend_type AS program, a.query_id, "
         "EXTRACT(EPOCH FROM (now()-a.query_start))::int AS active_secs, "
         "LEFT(a.query,500) AS sql_text, "
-        "(pg_blocking_pids(a.pid))[1] AS blocker_id, "
-        "cardinality(pg_blocking_pids(a.pid))>0 AS is_blocked "
+        "CASE WHEN a.wait_event_type = 'Lock' THEN pg_blocking_pids(a.pid) ELSE '{}'::integer[] END AS blockers "
         "FROM pg_stat_activity a "
         "WHERE a.state IS NOT NULL AND a.state<>'idle' "
-        "AND a.backend_type='client backend' AND a.pid <> pg_backend_pid()")
+        + database_filter +
+        "AND NOT (a.application_name = 'dbaiops-target' AND a.usename = current_user) "
+        "AND a.backend_type='client backend' AND a.pid <> pg_backend_pid()) "
+        "SELECT sampled.*, blockers[1] AS blocker_id, cardinality(blockers)>0 AS is_blocked FROM sampled")
     cols = [d[0] for d in cur.description]
     raw_rows = [dict(zip(cols, row)) for row in cur.fetchall()]
     # 锁明细 (被阻塞行)
@@ -425,7 +432,7 @@ def _ash_dm(cur, config_id=None):
     return out
 
 
-def sample_sessions(cur, db_type: str, config_id=None) -> list:
+def sample_sessions(cur, db_type: str, config_id=None, *, scope_database=False) -> list:
     """采样一次会话快照。
 
     config_id 用于按实例隔离 Oracle 对象名缓存（BUG-114）；
@@ -434,7 +441,7 @@ def sample_sessions(cur, db_type: str, config_id=None) -> list:
     if db_type in ('mysql', 'tdsql', 'gbase'):
         return _ash_mysql_family(cur, db_type)
     if db_type in ('pgsql', 'postgresql'):
-        return _ash_pg(cur)
+        return _ash_pg(cur, scope_database=scope_database)
     if db_type == 'oracle':
         return _ash_oracle(cur, db_type, config_id=config_id)
     if db_type == 'dm':
@@ -494,8 +501,10 @@ def golden_metrics(cur, db_type: str) -> dict:
 class InstanceSentinel:
     """单实例哨兵线程逻辑。"""
 
-    def __init__(self, config):
+    def __init__(self, config, assert_owner=None, *, scope_database=False):
         self.config = config
+        self.assert_owner = assert_owner or (lambda: None)
+        self.scope_database = scope_database
         self.db_type = config.db_type.lower()
         self.conn = None
         self._conn_created_at = 0.0
@@ -582,6 +591,7 @@ class InstanceSentinel:
             return False
 
     def _emit_down(self, recovered=False):
+        self.assert_owner()
         from monitor.redis_bus import emit_event
         from monitor.detectors.metric_category import category_for_signal
         emit_event({
@@ -604,6 +614,7 @@ class InstanceSentinel:
             if self.conn is None:
                 self._connect()
             self._ping()
+            self.assert_owner()
             # 探活成功
             if self.consecutive_fail > 0 and self.down_reported:
                 self._emit_down(recovered=True)  # 恢复
@@ -679,7 +690,8 @@ class InstanceSentinel:
         try:
             cur = self._cursor()
             try:
-                rows = sample_sessions(cur, self.db_type, config_id=self.config.id)
+                rows = sample_sessions(cur, self.db_type, config_id=self.config.id,
+                                       scope_database=self.scope_database)
             finally:
                 cur.close()
         except Exception as e:
@@ -690,6 +702,7 @@ class InstanceSentinel:
             return
         finally:
             self._end_txn()
+        self.assert_owner()
         self._ash_backpressure(time.time() - t0)
         if not rows:
             # PG enumerated all active client sessions successfully. Record the
@@ -845,3 +858,102 @@ class SentinelManager:
         self._stop.set()
         for s in self.sentinels.values():
             s.stop()
+
+
+class PooledSentinelManager:
+    """Schedule probe and ASH deadlines without a permanent thread per database."""
+
+    def __init__(self, shard, leader):
+        from monitor import appconf
+        self.shard = shard
+        self.leader = leader
+        self.width = appconf.get('SENTINEL_WORKERS')
+        self.instances = {}
+        self.deadlines = {}
+        self.in_flight = {}
+        self._stop = threading.Event()
+
+    def _refresh(self, now):
+        from monitor.models import DatabaseConfig
+        eligible = DatabaseConfig.objects.filter(is_active=True, db_type__in=SentinelManager.SUPPORTED)
+        configs = {cfg.pk: cfg for cfg in self.shard.restrict(eligible)}
+        for pk, sentinel in list(self.instances.items()):
+            if pk in self.in_flight:
+                continue
+            cfg = configs.get(pk)
+            if cfg is None or sentinel.config_fingerprint != config_fingerprint(cfg):
+                sentinel._close_conn()
+                del self.instances[pk]
+                del self.deadlines[pk]
+        for pk, cfg in configs.items():
+            if pk not in self.instances:
+                self.instances[pk] = InstanceSentinel(cfg, self.leader.assert_leader, scope_database=True)
+                at = now + (pk // self.shard.count % 100) * min(ash_interval_sec(), 5) / 100
+                self.deadlines[pk] = (at, at)
+
+    def _sample(self, sentinel, probe, ash):
+        try:
+            self.leader.assert_leader()
+            if probe:
+                sentinel.probe()
+            elif ash and not sentinel.consecutive_fail:
+                sentinel._connect()
+            if ash and sentinel.conn is not None:
+                self.leader.assert_leader()
+                sentinel.ash_sample()
+        finally:
+            # Concurrent slots bound both threads and target connections.
+            sentinel._close_conn()
+            dj_conn.close()
+
+    def _dispatch(self, pool, now):
+        for pk, task in list(self.in_flight.items()):
+            if task.done():
+                del self.in_flight[pk]
+                try:
+                    task.result()
+                except Exception:
+                    logger.exception('哨兵任务失败 config_id=%s', pk)
+        slots = self.width - len(self.in_flight)
+        if slots <= 0:
+            return
+        ordered = sorted(self.deadlines, key=lambda pk: min(self.deadlines[pk]))
+        for pk in ordered:
+            probe_at, ash_at = self.deadlines[pk]
+            if min(probe_at, ash_at) > now:
+                break
+            if pk in self.in_flight:
+                continue
+            sentinel = self.instances[pk]
+            probe, ash = probe_at <= now, ash_at <= now
+            self.in_flight[pk] = pool.submit(self._sample, sentinel, probe, ash)
+            self.deadlines[pk] = (now + sentinel_interval_sec() if probe else probe_at,
+                                  now + sentinel.ash_interval_eff if ash else ash_at)
+            slots -= 1
+            if slots == 0:
+                break
+
+    def run(self):
+        from monitor.self_monitor import report
+        next_refresh = 0.0
+        try:
+            with ThreadPoolExecutor(max_workers=self.width, thread_name_prefix='ash') as pool:
+                while not self._stop.is_set():
+                    self.leader.assert_leader()
+                    now = time.monotonic()
+                    try:
+                        if now >= next_refresh:
+                            close_old_connections()
+                            self._refresh(now)
+                            report('sentinel', {'shard': self.shard.key, 'instances': len(self.instances)})
+                            next_refresh = now + 15
+                        self._dispatch(pool, now)
+                    except Exception:
+                        logger.exception('哨兵分片调度失败 %s', self.shard.key)
+                    self._stop.wait(0.25)
+        finally:
+            for sentinel in self.instances.values():
+                sentinel._close_conn()
+
+    def stop(self):
+        self._stop.set()

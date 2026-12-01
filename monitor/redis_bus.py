@@ -45,15 +45,8 @@ def get_bus():
     if _BUS is None:
         with _BUS_LOCK:
             if _BUS is None:
-                import redis
-                _BUS = redis.from_url(
-                    getattr(settings, 'REDIS_URL', 'redis://localhost:6379/0'),
-                    max_connections=int(getattr(settings, 'REDIS_MAX_CONNECTIONS', 50)),
-                    socket_timeout=int(getattr(settings, 'REDIS_SOCKET_TIMEOUT', 5)),
-                    socket_connect_timeout=int(getattr(settings, 'REDIS_SOCKET_TIMEOUT', 5)),
-                    health_check_interval=30,
-                    retry_on_timeout=True,
-                )
+                from monitor.redis_client import create_client
+                _BUS = create_client()
     return _BUS
 
 
@@ -120,21 +113,40 @@ def read_group(stream, group, consumer, count=50, block_ms=2000, bus=None):
     bus = bus or get_bus()
     resp = bus.xreadgroup(groupname=group, consumername=consumer,
                           streams={stream: '>'}, count=count, block=block_ms)
-    out = []
-    if not resp:
-        return out
-    for _stream_name, messages in resp:
-        for msg_id, fields in messages:
-            mid = msg_id.decode() if isinstance(msg_id, bytes) else str(msg_id)
-            raw = fields.get(b'data') or fields.get('data')
-            if isinstance(raw, bytes):
-                raw = raw.decode()
-            try:
-                payload = json.loads(raw) if raw else {}
-            except Exception:
-                payload = {}
-            out.append((mid, payload))
-    return out
+    return [_decode(msg_id, fields) for _, messages in resp for msg_id, fields in messages]
+
+
+def _decode(msg_id, fields):
+    mid = msg_id.decode() if isinstance(msg_id, bytes) else str(msg_id)
+    try:
+        payload = json.loads(fields.get(b'data') or fields.get('data') or '{}')
+    except (ValueError, TypeError):
+        payload = {}
+    return mid, payload if isinstance(payload, dict) else {}
+
+
+def reclaim(stream, group, consumer, cursor, count, bus):
+    """Redis 7 returns the next PEL scan cursor, reclaimed items and trimmed IDs."""
+    next_cursor, messages, deleted = bus.xautoclaim(
+        stream, group, consumer, min_idle_time=10000, start_id=cursor, count=count,
+    )
+    return next_cursor, [_decode(mid, fields) for mid, fields in messages], deleted
+
+
+def record_failed(stream, group, msg_id, payload, bus):
+    """Store safe identifiers for investigation and remove the message from the PEL atomically."""
+    pending = bus.xpending_range(stream, group, min=msg_id, max=msg_id, count=1)
+    if not pending or pending[0]['times_delivered'] < 5:
+        return False
+    fields = {'source': stream, 'group': group, 'message_id': msg_id}
+    for key in ('event_uid', 'incident_id', 'playbook_run_id'):
+        if isinstance(payload.get(key), str):
+            fields[key] = payload[key][:64]
+    with bus.pipeline() as tx:
+        tx.xadd('dbaiops:failed', fields, maxlen=10000, approximate=True)
+        tx.xack(stream, group, msg_id)
+        tx.execute()
+    return True
 
 
 def ack(stream, group, msg_id, bus=None):

@@ -134,7 +134,7 @@ export const healthAPI = {
 
 export const databaseAPI = {
   // 获取数据库列表
-  list: () => api.get('/databases/'),
+  list: (params) => api.get('/databases/', { params }),
   
   // 创建数据库配置
   create: (data) => api.post('/databases/', data),

@@ -67,7 +67,10 @@ class TimeseriesStorage:
                             dbname=getattr(settings, 'TIMESCALEDB_NAME', 'timeseriesdb'),
                             user=getattr(settings, 'TIMESCALEDB_USER', 'postgres'),
                             password=getattr(settings, 'TIMESCALEDB_PASSWORD', ''),
-                            connect_timeout=10,
+                            connect_timeout=5,
+                            sslmode=appconf.get('PLATFORM_DB_SSLMODE'),
+                            **({'sslrootcert': appconf.get('PLATFORM_DB_CA_FILE')}
+                               if appconf.get('PLATFORM_DB_CA_FILE') else {}),
                             options=f'-c statement_timeout={stmt_timeout}',
                         )
                     except Exception as e:

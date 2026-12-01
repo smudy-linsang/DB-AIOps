@@ -339,32 +339,45 @@ const DatabaseDetail = () => {
     }
   };
 
-  // 使用 ref 跟踪是否正在加载，防止重复请求
-  const loadingRef = useRef(false);
+  const requestRef = useRef(null);
+  const instanceRef = useRef(null);
 
   const fetchData = useCallback(async (currentTimeRange) => {
-    if (loadingRef.current) return;
-    loadingRef.current = true;
+    if (requestRef.current?.id === id) return;
+    if (instanceRef.current !== id) {
+      instanceRef.current = id;
+      setConfigInfo(null);
+      setStatusData(null);
+      setMetricsHistory([]);
+      setAlerts([]);
+    }
+    const request = { id };
+    requestRef.current = request;
+    const isCurrent = () => requestRef.current === request;
     setLoading(true);
+
     try {
-      const configResponse = await databaseAPI.list();
-      const dbConfig = configResponse?.databases?.find(db => db.id === parseInt(id));
-
-      setConfigInfo(dbConfig || {});
-      const [status, history, alerts] = await Promise.allSettled([
-        databaseAPI.getStatus(id),
-        databaseAPI.getMetrics(id, { time: currentTimeRange || '24h' }),
-        alertAPI.getByDatabase(id),
+      await Promise.allSettled([
+        databaseAPI.getDetail(id).then(config => {
+          if (!isCurrent()) return;
+          setConfigInfo(config);
+          setStatusData(previous => previous || {});
+        }),
+        databaseAPI.getStatus(id).then(status => {
+          if (isCurrent()) setStatusData(status);
+        }),
+        databaseAPI.getMetrics(id, { time: currentTimeRange || '24h' }).then(history => {
+          if (isCurrent()) setMetricsHistory(history?.metrics || []);
+        }),
+        alertAPI.getByDatabase(id).then(result => {
+          if (isCurrent()) setAlerts(result?.alerts || []);
+        }),
       ]);
-
-      setStatusData(status.value || (dbConfig ? {} : null));
-      setMetricsHistory(history.value?.metrics || []);
-      setAlerts(alerts.value?.alerts || []);
-    } catch (error) {
-      console.error('获取数据失败:', error);
     } finally {
-      setLoading(false);
-      loadingRef.current = false;
+      if (isCurrent()) {
+        setLoading(false);
+        requestRef.current = null;
+      }
     }
   }, [id]);
 

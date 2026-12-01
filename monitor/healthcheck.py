@@ -239,11 +239,14 @@ class PlatformHealthCheckView(View):
                     missing.append(code)
                 elif not fresh:
                     stale.append(code)
-                lease = ProcessLease.objects.filter(
-                    role=code, shard_key='global', owner_id__gt='',
-                    expires_at__gt=now).first()
-                if lease is None:
-                    leaderless.append(code)
+                count = appconf.get('MONITOR_SHARD_COUNT')
+                expected = {'global'} if code == 'pipeline' or count == 1 else {
+                    f'{index}/{count}' for index in range(count)
+                }
+                leases = set(ProcessLease.objects.filter(
+                    role=code, owner_id__gt='', expires_at__gt=now).values_list('shard_key', flat=True))
+                leaderless.extend(code if key == 'global' else f'{code}/{key}'
+                                  for key in sorted(expected - leases))
             if missing or stale or leaderless:
                 return {'status': 'error', 'missing': missing, 'stale': stale,
                         'leaderless': leaderless,
@@ -262,4 +265,15 @@ class LivenessView(View):
 
 
 class ReadinessView(PlatformHealthCheckView):
-    """生产流量就绪探针；关键依赖或后台角色失败时返回 503。"""
+    """Routing probe. In HA mode report only dependencies shared by basic web requests."""
+
+    def get(self, request):
+        from monitor import appconf
+        if not appconf.get('HA_WEB_READINESS'):
+            return super().get(request)
+        checks = {'database': self._check_django_db()}
+        if appconf.get('USE_REDIS_CACHE'):
+            checks['redis'] = self._check_redis()
+        ready = all(result['status'] == 'ok' for result in checks.values())
+        return JsonResponse({'status': 'ready' if ready else 'unavailable', 'version': self._version()},
+                            status=200 if ready else 503)

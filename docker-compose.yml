@@ -1,4 +1,4 @@
-# DB-AIOps v2.5 production-like single-host topology.
+# DB-AIOps v3.0.1 single-host topology.
 # Secrets are mandatory environment variables; do not place them in this file.
 
 name: dbmonitor
@@ -37,7 +37,7 @@ x-app-service: &app-service
   build:
     context: .
     dockerfile: Dockerfile
-  image: dbmonitor/backend:2.5.0
+  image: dbmonitor/backend:3.0.1
   environment: *app-environment
   init: true
   restart: unless-stopped
@@ -159,7 +159,7 @@ services:
     build:
       context: frontend
       dockerfile: Dockerfile
-    image: dbmonitor/frontend:2.5.0
+    image: dbmonitor/frontend:3.0.1
     ports:
       # 默认只供宿主机上的 TLS 入口代理访问；不要把明文 HTTP 直接暴露到生产网。
       - "${DBMONITOR_BIND_ADDRESS:-127.0.0.1}:${DBMONITOR_HTTP_PORT:-3000}:8080"

@@ -20,7 +20,7 @@ import {
   PlusOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { databaseAPI, healthAPI } from '../services/api';
+import { databaseAPI } from '../services/api';
 import useAppStore from '../stores/useAppStore';
 
 const { Text } = Typography;
@@ -45,7 +45,7 @@ const TargetNavigationTree = () => {
   const navigate = useNavigate();
   const {
     selectedDbId, selectedDbType, setSelectedDb,
-    databases, setDatabases, navTree, setNavTree,
+    databases, setDatabases,
     navTreeLoading, setNavTreeLoading, healthScores, setHealthScores,
     globalSearchKeyword,
   } = useAppStore();
@@ -59,36 +59,23 @@ const TargetNavigationTree = () => {
   const loadDatabases = useCallback(async () => {
     setNavTreeLoading(true);
     try {
-      const res = await databaseAPI.list();
+      const res = await databaseAPI.list({ summary: 1 });
       const dbs = (res.databases || res.data || []).map((db) => ({
         ...db,
         db_type: db.db_type || db.type,
       }));
       setDatabases(dbs);
 
-      // 并行加载健康分数
-      const scores = {};
-      await Promise.all(
-        dbs.map(async (db) => {
-          try {
-            const hRes = await databaseAPI.getHealth(db.id);
-            const hData = hRes.data || hRes || {};
-            scores[db.id] = {
-              grade: hData.overall_grade || hData.grade || 'F',
-              score: hData.overall_score ?? hData.total_score ?? hData.score ?? null,
-            };
-          } catch (_) {
-            scores[db.id] = { grade: 'F', score: null };
-          }
-        })
-      );
-      setHealthScores(scores);
+      setHealthScores(Object.fromEntries(dbs.map(db => [db.id, {
+        grade: db.summary?.health_grade || 'F',
+        score: db.summary?.health_score ?? null,
+      }])));
     } catch (e) {
       message.error('加载数据库列表失败');
     } finally {
       setNavTreeLoading(false);
     }
-  }, [setDatabases, setHealthScores, setNavTreeLoading, setNavTree]);
+  }, [setDatabases, setHealthScores, setNavTreeLoading]);
 
   useEffect(() => {
     loadDatabases();

@@ -9,11 +9,41 @@ WAL统计、复制槽、长事务、数据库级汇总、Autovacuum、索引膨�
 Top SQL扩展、高可用状态汇总、资源限制增强。
 """
 
+import hashlib
 import traceback
+
+from django.core.cache import cache
+from monitor import appconf, degrade
 
 
 from monitor.checkers.base import BaseDBChecker, LOCK_TIME_THRESHOLD
 from monitor.pg_capacity import postgresql_db_used_pct
+
+
+def _tablespace_bytes(cur):
+    cur.execute("""
+        SELECT spcname, pg_tablespace_size(oid) AS bytes
+        FROM pg_tablespace ORDER BY bytes DESC NULLS LAST
+    """)
+    return [(name, int(size) if size is not None else None) for name, size in cur.fetchall()]
+
+
+def _physical_space(cur, config, server_addr):
+    identity = repr((config.host, config.port, config.username, server_addr)).encode('utf-8')
+    key = 'pg-space:' + hashlib.sha256(identity).hexdigest()
+    try:
+        hit = cache.get(key)
+    except Exception as exc:
+        degrade.note('pg.space_cache', exc=exc)
+        return _tablespace_bytes(cur)
+    if hit is not None:
+        return hit
+    measured = _tablespace_bytes(cur)
+    try:
+        cache.set(key, measured, 60)
+    except Exception as exc:
+        degrade.note('pg.space_cache', exc=exc)
+    return measured
 
 
 class PostgreSQLChecker(BaseDBChecker):
@@ -24,95 +54,57 @@ class PostgreSQLChecker(BaseDBChecker):
         # =============================================
         # 1. 基础信息 (basic)
         # =============================================
-        cur.execute("SELECT version()")
-        version = cur.fetchone()[0]
-
-        cur.execute("SHOW server_version_num")
-        server_version_num = cur.fetchone()[0]
-
-        cur.execute("SHOW data_directory")
-        data_directory = cur.fetchone()[0]
-
-        cur.execute("SHOW port")
-        port = int(cur.fetchone()[0] or 5432)
-
-        cur.execute("SELECT extract(epoch from (now() - pg_postmaster_start_time()))")
-        uptime_row = cur.fetchone()
-        uptime = int(uptime_row[0]) if uptime_row and uptime_row[0] else 0
-
-        cur.execute("SELECT current_database()")
-        current_database = cur.fetchone()[0]
-
-        cur.execute("SELECT inet_server_addr()")
-        server_addr_row = cur.fetchone()
-        server_addr = str(server_addr_row[0]) if server_addr_row and server_addr_row[0] else '127.0.0.1'
-
-        # =============================================
-        # 2. 连接与会话 (session)
-        # =============================================
-        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE state = 'active'")
-        active_connections = int(cur.fetchone()[0])
-
-        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE state = 'idle'")
-        idle_connections = int(cur.fetchone()[0])
-
-        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction'")
-        idle_in_transaction = int(cur.fetchone()[0])
-
-        cur.execute("SELECT count(*) FROM pg_stat_activity")
-        total_connections = int(cur.fetchone()[0])
-
-        cur.execute("SHOW max_connections")
-        max_connections = int(cur.fetchone()[0])
-        conn_usage_pct = round((active_connections / max_connections) * 100, 2) if max_connections > 0 else 0
-
-        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type IS NOT NULL")
-        waiting_connections = int(cur.fetchone()[0])
-
-        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE query_start < NOW() - INTERVAL '5 minutes' AND state = 'active'")
-        long_running_queries = int(cur.fetchone()[0])
-
-        # =============================================
-        # 3. 空间使用 (space)
-        # =============================================
-        cur.execute("SELECT COALESCE(SUM(pg_tablespace_size(oid)), 0) FROM pg_tablespace")
-        total_tablespace_bytes = int(cur.fetchone()[0])
-        total_tablespace_mb = round(total_tablespace_bytes / 1024.0 / 1024.0, 2) if total_tablespace_bytes > 0 else 0
-        total_tablespace_gb = round(total_tablespace_bytes / 1024.0 / 1024.0 / 1024.0, 2)
-
         cur.execute("""
-            SELECT datname, pg_database_size(datname) AS size_bytes
-            FROM pg_database
-            WHERE datistemplate = false
-            ORDER BY size_bytes DESC
-            LIMIT 10
+            SELECT version(), current_setting('server_version_num'), current_setting('data_directory'),
+                   current_setting('port')::int, extract(epoch FROM now()-pg_postmaster_start_time()),
+                   current_database(), inet_server_addr()
         """)
-        database_sizes = []
-        tablespaces = []
-        for row in cur.fetchall():
-            name = row[0]
-            size_bytes = int(row[1])
-            size_mb = round(size_bytes / 1024.0 / 1024.0, 2)
-            database_sizes.append({"name": name, "size_mb": float(size_mb), "size_gb": round(size_mb / 1024, 2)})
-            used_pct = postgresql_db_used_pct(size_bytes, total_tablespace_bytes)
-            tablespaces.append({
-                "name": name,
-                "total_mb": total_tablespace_mb,
-                "used_mb": size_mb,
-                "used_pct": used_pct,
-            })
+        version, server_version_num, data_directory, port, age, current_database, server_addr = cur.fetchone()
+        port = int(port or 5432)
+        uptime = int(age or 0)
+        server_addr = str(server_addr or '127.0.0.1')
 
-        # 表空间大小
+        # The six session counters share one snapshot and one round-trip.
         cur.execute("""
-            SELECT spcname, pg_tablespace_size(oid) / 1024 / 1024 as size_mb
-            FROM pg_tablespace ORDER BY size_mb DESC
+            SELECT count(*) FILTER (WHERE state = 'active'),
+                   count(*) FILTER (WHERE state = 'idle'),
+                   count(*) FILTER (WHERE state = 'idle in transaction'),
+                   count(*), current_setting('max_connections')::int,
+                   count(*) FILTER (WHERE wait_event_type IS NOT NULL),
+                   count(*) FILTER (WHERE state = 'active' AND query_start < now()-interval '5 minutes')
+            FROM pg_stat_activity
         """)
-        tablespace_sizes = []
-        for row in cur.fetchall():
-            tablespace_sizes.append({
-                "name": row[0],
-                "size_mb": round(float(row[1]), 2)
-            })
+        (active_connections, idle_connections, idle_in_transaction, total_connections,
+         max_connections, waiting_connections, long_running_queries) = cur.fetchone()
+        conn_usage_pct = round(active_connections / max_connections * 100, 2) if max_connections else 0
+
+        # A physical cluster may host hundreds of separately monitored logical
+        # databases. Share only its tablespace aggregate, scoped to the DB principal.
+        sharded = appconf.get('MONITOR_SHARD_COUNT') > 1
+        spaces = _physical_space(cur, config, server_addr) if sharded else _tablespace_bytes(cur)
+        total_tablespace_bytes = sum(size for _, size in spaces if size is not None)
+        total_tablespace_mb = round(total_tablespace_bytes / 1024 ** 2, 2)
+        total_tablespace_gb = round(total_tablespace_bytes / 1024 ** 3, 2)
+        if sharded:
+            cur.execute("SELECT current_database(), pg_database_size(current_database())")
+        else:
+            cur.execute("""
+                SELECT datname, pg_database_size(datname) AS size_bytes
+                FROM pg_database
+                WHERE NOT datistemplate
+                ORDER BY size_bytes DESC NULLS LAST LIMIT 10
+            """)
+        database_sizes, tablespaces = [], []
+        for name, size in cur.fetchall():
+            if size is None:
+                continue
+            size_bytes = int(size)
+            size_mb = round(size_bytes / 1024 ** 2, 2)
+            database_sizes.append({'name': name, 'size_mb': size_mb, 'size_gb': round(size_mb / 1024, 2)})
+            tablespaces.append({'name': name, 'total_mb': total_tablespace_mb, 'used_mb': size_mb,
+                                'used_pct': postgresql_db_used_pct(size_bytes, total_tablespace_bytes)})
+        tablespace_sizes = [{'name': name, 'size_mb': size // 1024 ** 2}
+                            for name, size in spaces if size is not None]
 
         # =============================================
         # 4. 性能指标 (performance)

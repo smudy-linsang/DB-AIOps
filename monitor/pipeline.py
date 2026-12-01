@@ -9,8 +9,11 @@ Phase 6A: pipeline_worker (phase6/10 §6)。
 """
 import logging
 import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 
-from django.db import close_old_connections, connection as dj_conn
+from django.db import connection as dj_conn
 
 from monitor import redis_bus as rb
 
@@ -26,29 +29,18 @@ def _process_detect(payload):
 
 
 def _process_diag(payload):
+    from monitor.diagnosis_pipeline import run_diagnosis
+    from monitor.models import Incident
     incident_id = payload.get('incident_id')
-    try:
-        from monitor.diagnosis_pipeline import run_diagnosis  # 6B 提供
-    except Exception:
-        logger.debug("[diag] 诊断管道未就绪(6B), 跳过 incident=%s", incident_id)
+    if payload.get('trigger') == 'created' and Incident.objects.filter(
+            incident_id=incident_id, status__in=('plan_ready', 'executing', 'verifying', 'resolved', 'closed')).exists():
         return
-    try:
-        run_diagnosis(incident_id)
-        logger.info("[diag] incident %s 诊断完成", incident_id)
-    except Exception as e:
-        logger.error("[diag] incident %s 诊断失败: %s", incident_id, e)
+    run_diagnosis(incident_id)
 
 
-def _process_verify(payload):
-    try:
-        from monitor.verify_loop import run_verify  # 6C 提供
-    except Exception:
-        logger.debug("[verify] 验证回路未就绪(6C), 跳过")
-        return
-    try:
-        run_verify(payload)
-    except Exception as e:
-        logger.error("[verify] 失败: %s", e)
+def _process_verify(payload, stop_event=None):
+    from monitor.verify_loop import run_verify
+    run_verify(payload, stop_event)
 
 
 _CONSUMERS = [
@@ -59,64 +51,99 @@ _CONSUMERS = [
 
 
 class ConsumerThread(threading.Thread):
-    def __init__(self, stream, group, consumer, handler, stop_event):
+    def __init__(self, stream, group, consumer, handler, stop_event, leader):
         super().__init__(name=f"pipe-{group}", daemon=True)
         self.stream = stream
         self.group = group
-        self.consumer = consumer
+        self.consumer = consumer + '-' + uuid.uuid4().hex
         self.handler = handler
         self.stop_event = stop_event
+        self.leader = leader
+
+    def _handle(self, msg_id, payload, bus):
+        try:
+            self.leader.assert_leader()
+            if payload:
+                if self.group == rb.GROUP_VERIFY:
+                    self.handler(payload, self.stop_event)
+                else:
+                    self.handler(payload)
+            self.leader.assert_leader()
+            rb.ack(self.stream, self.group, msg_id, bus=bus)
+        except Exception as exc:
+            if not self.stop_event.is_set():
+                logger.error('消费失败 %s/%s (%s)', self.group, msg_id, type(exc).__name__)
+                self.leader.assert_leader()
+                if rb.record_failed(self.stream, self.group, msg_id, payload, bus):
+                    logger.error('超出重试次数，消息已记入失败流 %s/%s', self.group, msg_id)
+        finally:
+            dj_conn.close()
 
     def run(self):
         bus = rb.get_bus()
-        logger.info("消费线程启动: %s/%s", self.stream, self.group)
-        while not self.stop_event.is_set():
-            try:
-                close_old_connections()
-                batch = rb.read_group(self.stream, self.group, self.consumer,
-                                      count=50, block_ms=2000, bus=bus)
-                for msg_id, payload in batch:
-                    if not payload:
-                        rb.ack(self.stream, self.group, msg_id, bus=bus)  # 坏消息直接 ack
-                        continue
-                    try:
-                        self.handler(payload)
-                        rb.ack(self.stream, self.group, msg_id, bus=bus)
-                    except Exception as e:
-                        logger.error("处理消息失败(不ack, 待重投): %s | %s", msg_id, e)
-            except Exception as e:
-                logger.error("消费循环异常: %s", e)
-                self.stop_event.wait(2)
-            finally:
+        cursor, retry_at = '0-0', 0.0
+        width = 4 if self.group == rb.GROUP_VERIFY else 1
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            while not self.stop_event.is_set():
                 try:
-                    dj_conn.close()
-                except Exception:
-                    pass
+                    self.leader.assert_leader()
+                    batch = []
+                    if time.monotonic() >= retry_at:
+                        cursor, batch, deleted = rb.reclaim(self.stream, self.group, self.consumer,
+                                                            cursor, width, bus)
+                        if deleted:
+                            logger.error('消费组 %s 有 %d 个待处理记录被流保留策略清除', self.group, len(deleted))
+                        if cursor in ('0-0', b'0-0'):
+                            retry_at = time.monotonic() + 2
+                    if not batch:
+                        batch = rb.read_group(self.stream, self.group, self.consumer,
+                                              count=width if width > 1 else 50, block_ms=1500, bus=bus)
+                    if width == 1:
+                        for msg_id, payload in batch:
+                            if self.stop_event.is_set():
+                                break
+                            self._handle(msg_id, payload, bus)
+                    else:
+                        tasks = [pool.submit(self._handle, mid, payload, bus) for mid, payload in batch]
+                        for task in tasks:
+                            task.result()
+                except Exception as exc:
+                    if 'NOGROUP' in str(exc):
+                        try:
+                            rb.ensure_groups(bus)
+                        except Exception:
+                            logger.warning('Redis 消费组暂时不可用')
+                    logger.error('消费循环异常 %s (%s)', self.group, type(exc).__name__)
+                    self.stop_event.wait(2)
 
 
 class Pipeline:
-    def __init__(self):
+    def __init__(self, leader):
+        self.leader = leader
         self.stop_event = threading.Event()
         self.threads = []
 
     def run(self):
         rb.ensure_groups()
         for stream, group, consumer, handler in _CONSUMERS:
-            t = ConsumerThread(stream, group, consumer, handler, self.stop_event)
+            t = ConsumerThread(stream, group, consumer, handler, self.stop_event, self.leader)
             t.start()
             self.threads.append(t)
         logger.info("pipeline_worker 启动 (3 消费组)")
+        from monitor.self_monitor import report
         try:
-            # W4 自监控：每 ~60s（12 × 5s）上报一次心跳
-            _tick = 0
             while not self.stop_event.is_set():
-                self.stop_event.wait(5)
-                _tick += 1
-                if _tick % 12 == 0:
-                    from monitor.self_monitor import report
-                    report('pipeline')
+                self.leader.assert_leader()
+                if any(not worker.is_alive() for worker in self.threads):
+                    raise RuntimeError('流水线消费线程退出')
+                report('pipeline')
+                self.stop_event.wait(15)
         except (KeyboardInterrupt, SystemExit):
             self.stop()
+        finally:
+            self.stop()
+            for worker in self.threads:
+                worker.join()
 
     def stop(self):
         self.stop_event.set()
@@ -136,7 +163,8 @@ def process_pending_once(max_per_stream=100):
                 try:
                     handler(payload)
                 except Exception as e:
-                    logger.error("once 处理失败: %s", e)
+                    logger.error("once 处理失败: %s", type(e).__name__)
+                    continue
             rb.ack(stream, group, msg_id, bus=bus)
             n += 1
         counts[group] = n
