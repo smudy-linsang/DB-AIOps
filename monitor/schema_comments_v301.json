@@ -1,0 +1,1584 @@
+{
+  "platform": {
+    "auth_group": {
+      "comment": "Django 用户组",
+      "columns": {
+        "id": "记录主键",
+        "name": "名称"
+      }
+    },
+    "auth_group_permissions": {
+      "comment": "Django 用户组与权限关联",
+      "columns": {
+        "id": "记录主键",
+        "group_id": "关联 Django 用户组主键",
+        "permission_id": "关联 Django 权限定义主键"
+      }
+    },
+    "auth_permission": {
+      "comment": "Django 权限定义",
+      "columns": {
+        "id": "记录主键",
+        "name": "名称",
+        "content_type_id": "内容类型",
+        "codename": "代码名称"
+      }
+    },
+    "auth_user": {
+      "comment": "平台登录账号（Django 用户）",
+      "columns": {
+        "id": "记录主键",
+        "password": "登录口令散列及其算法参数，不存储口令明文",
+        "last_login": "上次登录",
+        "is_superuser": "超级用户状态。指明该用户缺省拥有所有权限。",
+        "username": "用户名。必填；长度为150个字符或以下；只能包含字母、数字、特殊字符“@”、“.”、“-”和“_”。",
+        "first_name": "名字",
+        "last_name": "姓氏",
+        "email": "电子邮件地址",
+        "is_staff": "工作人员状态。指明用户是否可以登录到这个管理站点。",
+        "is_active": "有效。指明用户是否被认为是活跃的。以反选代替删除帐号。",
+        "date_joined": "加入日期"
+      }
+    },
+    "auth_user_groups": {
+      "comment": "Django 账号与用户组关联",
+      "columns": {
+        "id": "记录主键",
+        "user_id": "关联登录账号主键",
+        "group_id": "关联 Django 用户组主键"
+      }
+    },
+    "auth_user_user_permissions": {
+      "comment": "Django 账号与直接授予权限关联",
+      "columns": {
+        "id": "记录主键",
+        "user_id": "关联登录账号主键",
+        "permission_id": "关联 Django 权限定义主键"
+      }
+    },
+    "copilot_memory": {
+      "comment": "Copilot 长期记忆",
+      "columns": {
+        "id": "记录主键",
+        "memory_type": "记忆类型",
+        "config_id": "关联数据库",
+        "locus_key": "记忆宫殿坐标 Key。如 oracle:tablespace:full / mysql:deadlock",
+        "title": "记忆摘要/标题",
+        "content": "记忆详细内容/排障推导/处置证据",
+        "tags": "记忆标签列表",
+        "incident_id": "关联事故",
+        "audit_log_id": "关联工单",
+        "importance": "重要度 (1-10)。越高在检索时越优先唤醒",
+        "access_count": "被回忆/引用次数",
+        "last_recalled_at": "最后一次回忆时间",
+        "created_at": "沉淀时间",
+        "updated_at": "更新时间"
+      }
+    },
+    "copilot_skill": {
+      "comment": "Copilot 专家 Skill",
+      "columns": {
+        "id": "记录主键",
+        "code": "Skill 唯一编码",
+        "name": "Skill 名称",
+        "source": "Skill 来源",
+        "db_types": "适用数据库类型列表。如 ['oracle', 'mysql']",
+        "description": "Skill 职能说明",
+        "trigger_patterns": "触发关键词/意图规则",
+        "system_instruction": "Skill 专属推理指导 Prompt",
+        "diagnostic_sqls": "标准诊断 SQL 库",
+        "recommended_playbooks": "推荐自愈剧本编码列表",
+        "mcp_server_name": "MCP Server 标识",
+        "mcp_tool_name": "MCP Tool 名称",
+        "mcp_schema": "MCP Tool Schema 定义",
+        "is_active": "是否启用",
+        "usage_count": "调用次数",
+        "created_at": "创建时间",
+        "updated_at": "更新时间"
+      }
+    },
+    "django_admin_log": {
+      "comment": "Django 管理后台操作日志",
+      "columns": {
+        "id": "记录主键",
+        "action_time": "操作时间",
+        "user_id": "用户",
+        "content_type_id": "内容类型",
+        "object_id": "对象id",
+        "object_repr": "对象表示",
+        "action_flag": "动作标志",
+        "change_message": "修改消息"
+      }
+    },
+    "django_content_type": {
+      "comment": "Django 应用模型类型注册",
+      "columns": {
+        "id": "记录主键",
+        "app_label": "所属应用编码",
+        "model": "python 模型类名"
+      }
+    },
+    "django_session": {
+      "comment": "Django 服务端会话",
+      "columns": {
+        "session_key": "会话密钥",
+        "session_data": "Django 编码后的服务端会话载荷，限制读取",
+        "expire_date": "过期时间"
+      }
+    },
+    "llm_provider_credential": {
+      "comment": "LLM 提供商凭据",
+      "columns": {
+        "id": "记录主键",
+        "name": "配置名称。如 MiniMax-主力账号01",
+        "provider_type": "供应商类型",
+        "base_url": "API 接入端点 Base URL",
+        "api_key": "模型接入密钥密文，只由服务端按批准端点使用",
+        "model_name": "模型 ID。如 MiniMax-Text-01 / gemini-1.5-pro",
+        "proxy_url": "已停用的历史代理 URL。仅为迁移兼容保留；运行时忽略，代理由部署期 LLM_PROXY_URL 管理",
+        "is_active": "是否启用",
+        "priority": "优先级。数字越小优先级越高 (1-100)",
+        "weight": "负载权重",
+        "is_healthy": "是否健康",
+        "cooldown_until": "429 冷却截止时间",
+        "consecutive_fails": "连续失败计数",
+        "last_error_message": "最近一次错误",
+        "last_latency_ms": "最近一次响应耗时(ms)",
+        "created_at": "创建时间",
+        "updated_at": "更新时间"
+      }
+    },
+    "llm_scene_routing_rule": {
+      "comment": "LLM 场景路由规则",
+      "columns": {
+        "id": "记录主键",
+        "scene_code": "场景编码",
+        "scene_name": "场景名称",
+        "description": "场景说明",
+        "primary_credential_id": "主选模型凭据",
+        "temperature": "发散度 Temperature",
+        "timeout_sec": "超时时间(秒)",
+        "max_tokens": "最大 Tokens",
+        "updated_at": "更新时间"
+      }
+    },
+    "llm_scene_routing_rule_fallback_credentials": {
+      "comment": "模型场景路由与候补凭据关联",
+      "columns": {
+        "id": "记录主键",
+        "llmsceneroutingrule_id": "关联模型场景路由主键",
+        "llmprovidercredential_id": "关联后备模型凭据主键"
+      }
+    },
+    "monitor_agenttrace": {
+      "comment": "Agent排查轨迹",
+      "columns": {
+        "id": "记录主键",
+        "trace_id": "轨迹ID",
+        "incident_id": "事故",
+        "status": "状态",
+        "conclusion": "最终结论",
+        "triggered_by": "触发人",
+        "started_at": "开始时间",
+        "finished_at": "结束时间"
+      }
+    },
+    "monitor_agenttracestep": {
+      "comment": "智能体排查轨迹步骤",
+      "columns": {
+        "id": "记录主键",
+        "trace_id": "关联排查轨迹主键",
+        "seq": "同一父记录内的步骤顺序号",
+        "payload": "该条目的结构化内容"
+      }
+    },
+    "monitor_alertcase": {
+      "comment": "告警案例库",
+      "columns": {
+        "id": "记录主键",
+        "case_id": "案例ID",
+        "title": "案例标题",
+        "db_type": "数据库类型",
+        "symptom_signature": "症状特征向量。触发该案例的关键指标快照，如 {conn_usage_pct: 95, ...}",
+        "root_cause": "根因描述",
+        "resolution": "解决方案",
+        "sql_used": "使用的SQL",
+        "severity": "严重程度",
+        "success_count": "成功引用次数",
+        "fail_count": "失败引用次数",
+        "confidence": "案例置信度。基于成功/失败比计算",
+        "source": "案例来源。manual=人工录入 distilled=事故自动蒸馏 seed=初始化种子",
+        "source_incident": "来源事故ID",
+        "embedding_indexed": "向量已索引。True=已写入 ES db_cases 向量索引",
+        "created_by": "创建人",
+        "create_time": "创建时间",
+        "update_time": "更新时间",
+        "last_used_at": "最后引用时间"
+      }
+    },
+    "monitor_alertcasecommand": {
+      "comment": "告警案例操作命令",
+      "columns": {
+        "id": "记录主键",
+        "case_id": "关联案例主键",
+        "value": "案例中用于验证或处置的命令"
+      }
+    },
+    "monitor_alertcasereference": {
+      "comment": "告警案例引用资料",
+      "columns": {
+        "id": "记录主键",
+        "case_id": "关联案例主键",
+        "value": "案例的参考资料或引用"
+      }
+    },
+    "monitor_alertcasetag": {
+      "comment": "告警案例标签",
+      "columns": {
+        "id": "记录主键",
+        "case_id": "关联案例主键",
+        "value": "案例标签文本"
+      }
+    },
+    "monitor_alertlog": {
+      "comment": "告警日志",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库",
+        "alert_type": "告警类型",
+        "related_ticket_id": "关联工单",
+        "metric_key": "指标键",
+        "severity": "严重程度",
+        "title": "告警标题",
+        "description": "告警详情",
+        "status": "状态",
+        "last_notified_at": "最后通知时间",
+        "acknowledged_at": "值班员确认知晓的时间",
+        "acknowledged_by": "确认告警的操作者账号",
+        "recovery_evidence": "告警恢复采样与核验依据",
+        "resolved_at": "恢复时间",
+        "create_time": "首次告警时间"
+      }
+    },
+    "monitor_alertnotificationlog": {
+      "comment": "告警通知日志",
+      "columns": {
+        "id": "记录主键",
+        "alert_id": "告警",
+        "channel": "通知渠道",
+        "status": "发送状态",
+        "error_message": "错误信息",
+        "send_time": "发送时间"
+      }
+    },
+    "monitor_alertsilencewindow": {
+      "comment": "告警静默窗口",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库。为空表示全局静默",
+        "name": "静默窗口名称",
+        "alert_type": "告警类型。为空表示所有类型",
+        "start_time": "开始时间",
+        "end_time": "结束时间",
+        "weekdays": "星期几。逗号分隔，1=周一,7=周日",
+        "start_datetime": "精确开始时间",
+        "end_datetime": "精确结束时间",
+        "is_active": "是否启用",
+        "reason": "静默原因",
+        "created_by": "创建人",
+        "create_time": "创建时间"
+      }
+    },
+    "monitor_alerttemplate": {
+      "comment": "告警模板组",
+      "columns": {
+        "id": "记录主键",
+        "name": "模板名称。例如：生产库-严格、测试库-宽松",
+        "db_type": "数据库类型",
+        "is_default": "是否为默认模板",
+        "description": "模板描述",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_alertthresholdtemplate": {
+      "comment": "告警阈值规则",
+      "columns": {
+        "id": "记录主键",
+        "template_id": "所属模板组",
+        "db_type": "数据库类型",
+        "metric_key": "指标键",
+        "display_name": "指标显示名",
+        "rule_type": "规则类型",
+        "direction": "触发方向",
+        "warn_threshold": "一级告警阈值(warning)",
+        "error_threshold": "二级告警阈值(error)",
+        "critical_threshold": "三级告警阈值(critical)",
+        "warn_amplitude_pct": "一级振幅阈值(%) warning",
+        "error_amplitude_pct": "二级振幅阈值(%) error",
+        "critical_amplitude_pct": "三级振幅阈值(%) critical",
+        "unit": "单位",
+        "is_enabled": "是否启用",
+        "description": "描述",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_approvalrecord": {
+      "comment": "审批记录",
+      "columns": {
+        "id": "记录主键",
+        "audit_log_id": "工单",
+        "step_order": "步骤顺序",
+        "approver": "审批人",
+        "approver_role": "审批角色",
+        "action": "审批动作",
+        "comment": "审批意见",
+        "action_time": "审批时间"
+      }
+    },
+    "monitor_approvalstep": {
+      "comment": "审批步骤",
+      "columns": {
+        "id": "记录主键",
+        "risk_level": "风险等级",
+        "step_order": "步骤顺序。从1开始",
+        "approver_role": "审批角色。如 admin, supervisor",
+        "description": "步骤描述",
+        "is_required": "是否必须"
+      }
+    },
+    "monitor_auditlog": {
+      "comment": "运维操作审计",
+      "columns": {
+        "id": "记录主键",
+        "original_config_id": "原纳管实例编号，实例删除后仍用于历史追溯",
+        "config_id": "数据库。平台级操作（登录/用户/角色）无关联实例，可为空",
+        "incident_id": "关联事故编号",
+        "related_log_id": "关联监控日志",
+        "triggered_by_alert_id": "触发告警",
+        "execution_context": "执行上下文",
+        "execution_evidence": "执行证据",
+        "action_type": "操作类型",
+        "description": "操作描述",
+        "sql_command": "治理操作关联的 SQL 或摘要，API 访问审计不保存请求正文",
+        "risk_level": "风险等级",
+        "rollback_command": "回滚命令",
+        "status": "状态",
+        "approver": "审批人",
+        "approve_time": "审批时间",
+        "executor": "执行人",
+        "execute_time": "执行时间",
+        "execution_result": "执行结果",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_baselinemodel": {
+      "comment": "基线模型",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库",
+        "metric_key": "指标键",
+        "time_slot": "时间槽。0-167（星期几×24 + 小时）",
+        "sample_count": "样本数",
+        "mean": "均值",
+        "std": "标准差",
+        "p90": "第九十分位值",
+        "p95": "第九十五分位值",
+        "p99": "第九十九分位值",
+        "normal_min": "正常下限",
+        "normal_max": "正常上限",
+        "data_sufficient": "数据充分",
+        "updated_at": "更新时间"
+      }
+    },
+    "monitor_biadimension": {
+      "comment": "业务影响评估维度",
+      "columns": {
+        "id": "记录主键",
+        "assessment_id": "关联业务影响评估主键",
+        "value": "纳入评估的业务影响维度"
+      }
+    },
+    "monitor_biasystem": {
+      "comment": "业务影响评估涉及系统",
+      "columns": {
+        "id": "记录主键",
+        "assessment_id": "关联业务影响评估主键",
+        "seq": "同一父记录内的步骤顺序号",
+        "payload": "该条目的结构化内容"
+      }
+    },
+    "monitor_businessimpactassessment": {
+      "comment": "业务影响评估",
+      "columns": {
+        "id": "记录主键",
+        "alert_id": "关联告警",
+        "db_config_id": "数据库",
+        "overall_severity": "综合严重度",
+        "health_score_before": "健康度评估前",
+        "health_score_after": "健康度评估后",
+        "critical_systems_affected": "核心系统受影响数",
+        "estimated_loss_per_minute": "估算损失(元/分钟)",
+        "estimated_loss_per_hour": "估算损失(元/小时)",
+        "sla_breach_risk": "SLA违约风险",
+        "detail": "详细评估数据",
+        "create_time": "创建时间"
+      }
+    },
+    "monitor_businesssystem": {
+      "comment": "业务系统",
+      "columns": {
+        "id": "记录主键",
+        "name": "业务系统名称",
+        "importance": "重要程度",
+        "owner": "负责人",
+        "contact": "联系方式",
+        "description": "描述",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_businesssystem_databases": {
+      "comment": "业务系统与纳管实例关联",
+      "columns": {
+        "id": "记录主键",
+        "businesssystem_id": "关联业务系统主键",
+        "databaseconfig_id": "关联纳管实例配置主键"
+      }
+    },
+    "monitor_causaledge": {
+      "comment": "因果边",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库",
+        "cause_metric": "因指标",
+        "effect_metric": "果指标",
+        "lag_minutes": "滞后(分)",
+        "strength": "强度(相关系数)",
+        "sample_days": "样本天数",
+        "updated_at": "更新时间"
+      }
+    },
+    "monitor_changeevent": {
+      "comment": "变更事件",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库",
+        "source": "来源",
+        "change_type": "变更类型",
+        "title": "标题",
+        "detail": "详情。如 {param, old, new} 或 {ddl_text}",
+        "operator": "操作人",
+        "dedup_key": "去重键",
+        "occurred_at": "发生时间",
+        "created_at": "入库时间"
+      }
+    },
+    "monitor_componentheartbeat": {
+      "comment": "组件心跳",
+      "columns": {
+        "id": "记录主键",
+        "component": "组件",
+        "instance": "实例标识。hostname:pid，区分多副本部署",
+        "last_beat_at": "最后心跳时间",
+        "status": "状态",
+        "meta": "附加信息。如采集实例数、队列积压等，仅供展示",
+        "create_time": "首次上报",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_databasealertoverride": {
+      "comment": "数据库告警配置覆盖",
+      "columns": {
+        "id": "记录主键",
+        "db_config_id": "数据库",
+        "metric_key": "指标键",
+        "rule_type": "规则类型覆盖",
+        "direction": "触发方向覆盖",
+        "warn_threshold": "一级告警阈值覆盖",
+        "error_threshold": "二级告警阈值覆盖",
+        "critical_threshold": "三级告警阈值覆盖",
+        "warn_amplitude_pct": "一级振幅阈值覆盖(%)",
+        "error_amplitude_pct": "二级振幅阈值覆盖(%)",
+        "critical_amplitude_pct": "三级振幅阈值覆盖(%)",
+        "is_enabled": "是否启用",
+        "note": "备注",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_databaseconfig": {
+      "comment": "数据库配置",
+      "columns": {
+        "id": "记录主键",
+        "name": "连接别名。例如: 核心交易库_主节点",
+        "db_type": "数据库类型",
+        "host": "IP地址",
+        "port": "端口号",
+        "username": "用户名",
+        "password": "目标库密码密文，旧数据可在受控窗口通过轮换或迁移加密",
+        "service_name": "服务名/SID。Oracle必填服务名，其他库可留空",
+        "is_active": "是否开启监控",
+        "cpu_cores": "CPU核数",
+        "password_changed_at": "密码最后修改时间",
+        "password_expiry_days": "密码过期天数。默认90天，0表示不过期",
+        "autonomy_level": "自治等级。留空表示跟随全局默认; 0-3 逐级放权",
+        "collect_interval_sec": "指标采集周期(秒)。默认60秒 (支持10s-3600s)",
+        "template_name": "配置模板名称。如 standard_oracle / high_frequency_mysql",
+        "create_time": "创建时间"
+      }
+    },
+    "monitor_databasemetricprofile": {
+      "comment": "实例画像基线",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库配置",
+        "profile_type": "负载分类",
+        "cpu_cores": "CPU核数",
+        "memory_gb": "内存(GB)",
+        "data_disk_gb": "磁盘空间(GB)",
+        "max_qps": "峰值QPS",
+        "peak_hours_json": "高峰时间段(0-23)",
+        "created_at": "创建时间",
+        "updated_at": "更新时间"
+      }
+    },
+    "monitor_databasetemplateassignment": {
+      "comment": "数据库模板分配",
+      "columns": {
+        "id": "记录主键",
+        "db_config_id": "数据库",
+        "template_id": "使用的模板组",
+        "assigned_at": "分配时间",
+        "updated_at": "更新时间",
+        "note": "备注"
+      }
+    },
+    "monitor_databasetopology": {
+      "comment": "数据库拓扑",
+      "columns": {
+        "id": "记录主键",
+        "db_config_id": "数据库",
+        "role": "角色",
+        "topology_type": "拓扑类型",
+        "cluster_name": "集群名称",
+        "sync_mode": "同步模式",
+        "lag_seconds": "延迟秒数",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_databasetopology_peer_databases": {
+      "comment": "数据库拓扑与同组实例关联",
+      "columns": {
+        "id": "记录主键",
+        "databasetopology_id": "关联数据库拓扑主键",
+        "databaseconfig_id": "关联纳管实例配置主键"
+      }
+    },
+    "monitor_dbcollecttemplate": {
+      "comment": "采集配置模板",
+      "columns": {
+        "id": "记录主键",
+        "name": "模板名称。例如：Oracle 核心高频模板",
+        "code": "模板编码。如 oracle_core_high_freq",
+        "db_type": "数据库类型",
+        "default_port": "推荐端口",
+        "collect_interval_sec": "推荐采集周期(秒)。10-3600秒",
+        "default_service_name": "默认服务名/SID",
+        "is_builtin": "是否为系统内置模板",
+        "is_default": "是否为该类型默认模板",
+        "description": "模板描述",
+        "associated_alert_template_id": "推荐关联告警模板组",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_event": {
+      "comment": "事件",
+      "columns": {
+        "id": "记录主键",
+        "event_uid": "事件UID",
+        "config_id": "数据库",
+        "db_type": "数据库类型",
+        "source": "来源",
+        "signal": "信号",
+        "metric_key": "指标键",
+        "value": "值",
+        "threshold": "阈值",
+        "severity": "严重度",
+        "dedup_key": "去重键",
+        "occurred_at": "发生时刻",
+        "created_at": "入库时刻",
+        "incident_id": "归属事故",
+        "detail": "证据"
+      }
+    },
+    "monitor_healthscore": {
+      "comment": "健康评分",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库",
+        "score_date": "评分日期",
+        "total_score": "总分",
+        "availability_score": "可用性得分",
+        "capacity_score": "容量得分",
+        "performance_score": "性能得分",
+        "config_score": "配置得分",
+        "ops_score": "运维得分",
+        "grade": "等级",
+        "score_detail": "评分详情"
+      }
+    },
+    "monitor_incident": {
+      "comment": "事故",
+      "columns": {
+        "id": "记录主键",
+        "incident_id": "事故ID",
+        "config_id": "数据库",
+        "db_type": "数据库类型",
+        "category": "类别",
+        "title": "标题",
+        "priority": "优先级",
+        "status": "状态",
+        "dedup_key": "聚合键",
+        "event_count": "事件数",
+        "is_storm": "事件风暴",
+        "is_flapping": "抖动",
+        "occurred_at": "发生时刻",
+        "detected_at": "发现时刻",
+        "plan_ready_at": "方案就位时刻",
+        "acked_at": "确认时刻",
+        "acked_by": "确认人",
+        "owner": "事故交接负责人账号",
+        "next_step": "事故交接的下一项行动",
+        "handoff_by": "登记事故交接的账号",
+        "handoff_at": "事故交接登记时间",
+        "executing_at": "执行时刻",
+        "resolved_at": "解决时刻",
+        "closed_at": "关闭时刻",
+        "rca_result": "根因诊断",
+        "impact": "影响评估",
+        "health_snapshot": "生成时健康分",
+        "problem_id": "关联问题",
+        "created_at": "创建时间",
+        "updated_at": "更新时间"
+      }
+    },
+    "monitor_incidentcausechain": {
+      "comment": "故障因果链节点",
+      "columns": {
+        "id": "记录主键",
+        "incident_id": "关联事故",
+        "step_seq": "步骤序号",
+        "node_type": "节点类型",
+        "node_name": "节点名称",
+        "description": "节点推理描述",
+        "evidence_refs": "关联证据编号列表",
+        "confidence": "置信度",
+        "metric_snapshot": "触发时指标快照",
+        "created_at": "创建时间"
+      }
+    },
+    "monitor_incidentplan": {
+      "comment": "事故候选处置计划",
+      "columns": {
+        "id": "记录主键",
+        "incident_id": "关联事故编号",
+        "seq": "同一父记录内的步骤顺序号",
+        "payload": "该条目的结构化内容"
+      }
+    },
+    "monitor_inspectionfinding": {
+      "comment": "巡检发现",
+      "columns": {
+        "id": "记录主键",
+        "run_id": "巡检执行",
+        "item_id": "巡检项",
+        "item_code": "巡检项ID",
+        "title": "问题标题",
+        "category": "分类",
+        "severity": "严重程度",
+        "risk_score": "风险评分",
+        "raw_data": "原始检测数据",
+        "threshold_violated": "违反的阈值",
+        "recommendation": "修复建议",
+        "auto_fixable": "是否可自动修复",
+        "status": "状态",
+        "auto_fixed": "是否已自动修复",
+        "fix_record": "修复记录",
+        "related_object": "关联对象",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_inspectionissuepattern": {
+      "comment": "巡检问题模式",
+      "columns": {
+        "id": "记录主键",
+        "pattern_signature": "模式签名",
+        "description": "模式描述",
+        "category": "分类",
+        "occurrence_count": "发生次数",
+        "first_seen": "首次发现",
+        "last_seen": "最近发现",
+        "last_db_config_id": "最近发生数据库",
+        "recommended_action": "推荐处理",
+        "auto_resolve_possible": "可自动修复",
+        "severity": "典型严重度",
+        "avg_risk_score": "平均风险评分",
+        "sample_item_id": "样本巡检项"
+      }
+    },
+    "monitor_inspectionitem": {
+      "comment": "巡检项定义",
+      "columns": {
+        "id": "记录主键",
+        "item_id": "巡检项ID",
+        "title": "巡检项标题",
+        "category": "分类",
+        "level": "巡检级别",
+        "severity": "默认严重度",
+        "description": "描述",
+        "detect_sql": "检测SQL",
+        "detect_method": "检测方法。如 detect_high_blevel_index",
+        "threshold": "阈值配置。如 {warn: 5, error: 10, critical: 20}",
+        "recommendation": "修复建议",
+        "auto_fixable": "是否可自动修复",
+        "auto_fix_sql": "自动修复SQL",
+        "est_inspect_time_sec": "预计耗时(秒)",
+        "is_enabled": "是否启用",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_inspectionitemdbtype": {
+      "comment": "巡检项适用数据库类型",
+      "columns": {
+        "id": "记录主键",
+        "item_id": "关联巡检项主键",
+        "value": "巡检项适用数据库方言编码"
+      }
+    },
+    "monitor_inspectionitemreference": {
+      "comment": "巡检项参考依据",
+      "columns": {
+        "id": "记录主键",
+        "item_id": "关联巡检项主键",
+        "value": "巡检项的参考规则或资料"
+      }
+    },
+    "monitor_inspectionrun": {
+      "comment": "巡检执行",
+      "columns": {
+        "id": "记录主键",
+        "run_id": "执行ID",
+        "db_config_id": "数据库",
+        "level": "巡检级别",
+        "status": "状态",
+        "started_at": "开始时间",
+        "finished_at": "结束时间",
+        "duration_sec": "耗时(秒)",
+        "total_items": "总项数",
+        "executed_items": "已执行项数",
+        "passed_items": "通过项数",
+        "failed_items": "失败项数",
+        "error_items": "错误项数",
+        "critical_count": "严重问题数",
+        "error_count": "错误问题数",
+        "warn_count": "警告问题数",
+        "info_count": "信息提示数",
+        "total_risk_score": "总风险评分",
+        "summary": "汇总数据",
+        "error_message": "错误信息",
+        "triggered_by": "触发方式",
+        "create_time": "创建时间"
+      }
+    },
+    "monitor_llmcalllog": {
+      "comment": "LLM调用日志",
+      "columns": {
+        "id": "记录主键",
+        "scene": "场景",
+        "incident_id": "关联事故",
+        "provider": "模型调用使用的服务商标识",
+        "model": "模型",
+        "status": "状态",
+        "latency_ms": "耗时(ms)",
+        "prompt_tokens": "提示词token",
+        "completion_tokens": "补全token",
+        "prompt_chars": "提示词字符数",
+        "error_message": "错误信息",
+        "response_digest": "响应摘要指纹",
+        "created_at": "创建时间"
+      }
+    },
+    "monitor_metricdefinition": {
+      "comment": "指标定义",
+      "columns": {
+        "metric_key": "指标键",
+        "display_name": "显示名称",
+        "unit": "单位",
+        "alert_direction": "告警方向",
+        "sigma_k": "Sigma倍数。正常范围 = mean ± k*std",
+        "fixed_warn_val": "固定阈值兜底。基线未就绪时使用",
+        "is_capacity": "是否容量指标。是否参与容量预测",
+        "description": "描述",
+        "create_time": "创建时间"
+      }
+    },
+    "monitor_metricdefinitiondbtype": {
+      "comment": "指标定义适用数据库类型",
+      "columns": {
+        "id": "记录主键",
+        "metric_id": "关联指标定义编码",
+        "value": "指标可用的数据库方言编码"
+      }
+    },
+    "monitor_monitorlog": {
+      "comment": "监控日志",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库",
+        "status": "状态",
+        "message": "一次采集的最小化指标快照或故障说明，序列化为 JSON 文本",
+        "create_time": "巡检时间"
+      }
+    },
+    "monitor_notificationrule": {
+      "comment": "通知规则",
+      "columns": {
+        "id": "记录主键",
+        "name": "规则名称",
+        "db_config_id": "数据库。为空表示全局规则",
+        "schedule": "时间策略",
+        "escalation_minutes": "升级等待时间(分钟)。0 表示不升级，>0 表示未确认 N 分钟后自动提升等级",
+        "is_enabled": "是否启用",
+        "priority": "优先级。数字越大优先级越高，同告警匹配多规则时取最高优先级",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_notificationrulealerttype": {
+      "comment": "通知规则适用告警类型",
+      "columns": {
+        "id": "记录主键",
+        "rule_id": "关联通知规则主键",
+        "value": "通知规则触发的告警类型编码"
+      }
+    },
+    "monitor_notificationrulechannel": {
+      "comment": "通知规则投递渠道",
+      "columns": {
+        "id": "记录主键",
+        "rule_id": "关联通知规则主键",
+        "value": "通知规则启用的投递渠道编码"
+      }
+    },
+    "monitor_notificationruleseverity": {
+      "comment": "通知规则适用严重程度",
+      "columns": {
+        "id": "记录主键",
+        "rule_id": "关联通知规则主键",
+        "value": "通知规则覆盖的告警级别编码"
+      }
+    },
+    "monitor_oncallschedule": {
+      "comment": "值班表",
+      "columns": {
+        "id": "记录主键",
+        "name": "班次名",
+        "user": "值班人",
+        "contact_dingtalk": "钉钉",
+        "contact_wecom": "企微",
+        "contact_phone": "电话",
+        "weekday_mask": "值班星期位掩码。bit0=周一",
+        "start_hour": "值班开始小时",
+        "end_hour": "值班结束小时",
+        "escalate_to": "升级联系人",
+        "enabled": "启用"
+      }
+    },
+    "monitor_planfeedback": {
+      "comment": "方案反馈",
+      "columns": {
+        "id": "记录主键",
+        "incident_id": "事故",
+        "scenario": "方案场景",
+        "verdict": "结论",
+        "comment": "备注",
+        "user": "反馈人",
+        "created_at": "创建时间"
+      }
+    },
+    "monitor_platformmetric": {
+      "comment": "平台指标",
+      "columns": {
+        "id": "记录主键",
+        "name": "指标名称",
+        "metric_type": "指标类型",
+        "value": "当前值",
+        "labels": "标签",
+        "help_text": "说明",
+        "updated_at": "更新时间"
+      }
+    },
+    "monitor_playbook": {
+      "comment": "处置剧本",
+      "columns": {
+        "id": "记录主键",
+        "playbook_id": "剧本ID",
+        "name": "名称",
+        "category": "类别",
+        "signal": "适用信号",
+        "risk_level": "风险级",
+        "verify": "验证判据",
+        "params_schema": "参数定义",
+        "est_minutes": "预计耗时(分)",
+        "enabled": "启用",
+        "auto_execute": "允许自动执行",
+        "created_at": "创建时间",
+        "updated_at": "更新时间"
+      }
+    },
+    "monitor_playbookdbtype": {
+      "comment": "剧本适用数据库类型",
+      "columns": {
+        "id": "记录主键",
+        "playbook_id": "关联处置剧本主键",
+        "value": "剧本适用数据库方言编码"
+      }
+    },
+    "monitor_playbookrun": {
+      "comment": "剧本执行",
+      "columns": {
+        "id": "记录主键",
+        "run_id": "执行ID",
+        "playbook_id": "剧本",
+        "incident_id": "事故",
+        "params": "实际参数",
+        "status": "状态",
+        "trigger_mode": "触发方式",
+        "approved_by": "审批人",
+        "verify_result": "验证结果",
+        "error_message": "错误信息",
+        "started_at": "开始时间",
+        "finished_at": "结束时间",
+        "created_at": "创建时间"
+      }
+    },
+    "monitor_playbookrunrecord": {
+      "comment": "自愈执行记录",
+      "columns": {
+        "run_id": "执行ID",
+        "incident_id": "关联事故",
+        "template_id": "关联剧本",
+        "config_id": "目标数据库",
+        "operator": "操作人",
+        "status": "执行状态",
+        "dryrun_result": "预演评估结果",
+        "execution_result": "执行产出结果",
+        "started_at": "开始时间",
+        "finished_at": "完成时间",
+        "created_at": "创建时间"
+      }
+    },
+    "monitor_playbookrunstepresult": {
+      "comment": "剧本执行步骤结果",
+      "columns": {
+        "id": "记录主键",
+        "run_id": "关联剧本执行主键",
+        "seq": "同一父记录内的步骤顺序号",
+        "payload": "该条目的结构化内容"
+      }
+    },
+    "monitor_playbookstep": {
+      "comment": "剧本步骤",
+      "columns": {
+        "id": "记录主键",
+        "playbook_id": "关联处置剧本主键",
+        "phase": "步骤所在的执行阶段",
+        "seq": "同一父记录内的步骤顺序号",
+        "payload": "该条目的结构化内容"
+      }
+    },
+    "monitor_playbooktemplate": {
+      "comment": "自愈剧本模板",
+      "columns": {
+        "id": "记录主键",
+        "code": "剧本编码",
+        "name": "剧本名称",
+        "db_types": "适用数据库类型",
+        "risk_level": "风险等级",
+        "min_autonomy_level": "最低自治等级",
+        "steps_payload": "执行步骤序列",
+        "rollback_payload": "逆向回滚步骤",
+        "description": "剧本描述",
+        "is_active": "是否启用",
+        "created_at": "创建时间",
+        "updated_at": "更新时间"
+      }
+    },
+    "monitor_predictionresult": {
+      "comment": "容量预测结果",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库",
+        "metric_key": "指标键",
+        "resource_name": "资源名称。如表空间名",
+        "current_value": "当前值",
+        "monthly_growth_rate": "月增长率(%)",
+        "predicted_warn_date": "预计触达告警线日期",
+        "predicted_crit_date": "预计触达危险线日期",
+        "model_used": "使用的模型",
+        "confidence": "置信度",
+        "recommendation": "建议",
+        "generated_at": "生成时间"
+      }
+    },
+    "monitor_problem": {
+      "comment": "问题",
+      "columns": {
+        "id": "记录主键",
+        "problem_id": "问题ID",
+        "signature": "归一签名",
+        "title": "标题",
+        "incident_count": "累计事故数",
+        "first_seen_at": "首次出现",
+        "last_seen_at": "最近出现",
+        "kb_ref": "知识库引用",
+        "status": "状态",
+        "created_at": "创建时间"
+      }
+    },
+    "monitor_rcafeedback": {
+      "comment": "根因反馈",
+      "columns": {
+        "id": "记录主键",
+        "incident_id": "事故",
+        "rule_id": "规则/假设ID",
+        "source": "根因来源",
+        "verdict": "结论",
+        "actual_cause": "实际根因(否定时填)",
+        "user": "反馈人",
+        "created_at": "创建时间"
+      }
+    },
+    "monitor_remediationplan": {
+      "comment": "处置方案",
+      "columns": {
+        "id": "记录主键",
+        "plan_id": "方案ID",
+        "alert_id": "关联告警",
+        "db_config_id": "数据库",
+        "rule_id": "RCA规则ID",
+        "scenario": "方案类型",
+        "risk_level": "风险等级",
+        "title": "方案标题",
+        "description": "方案描述",
+        "rollback_plan": "回滚方案",
+        "estimated_impact": "预期影响",
+        "business_impact_summary": "业务影响摘要",
+        "requires_approval": "是否需要审批",
+        "status": "状态",
+        "matched_case_id": "匹配案例",
+        "matched_case_similarity": "案例相似度",
+        "executed_by": "执行人",
+        "executed_at": "执行时间",
+        "execution_result": "执行结果",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_remediationplanstep": {
+      "comment": "处置方案执行步骤",
+      "columns": {
+        "id": "记录主键",
+        "plan_id": "关联处置方案主键",
+        "seq": "同一父记录内的步骤顺序号",
+        "payload": "该条目的结构化内容"
+      }
+    },
+    "monitor_reportrecord": {
+      "comment": "报表记录",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "报表所属纳管实例，空值包括隔离的历史跨实例报表",
+        "report_type": "报表类型",
+        "title": "报表标题",
+        "content_html": "HTML内容",
+        "file_path": "文件路径",
+        "period_start": "统计周期开始",
+        "period_end": "统计周期结束",
+        "status": "状态",
+        "created_at": "创建时间"
+      }
+    },
+    "monitor_reportrecordrecipient": {
+      "comment": "报表接收方历史条目",
+      "columns": {
+        "id": "记录主键",
+        "report_id": "关联报表主键",
+        "value": "历史接收方条目，按报表权限保护"
+      }
+    },
+    "monitor_role": {
+      "comment": "角色",
+      "columns": {
+        "id": "记录主键",
+        "code": "角色编码。如 super_admin, dba, auditor",
+        "name": "角色名称。如 超级管理员, 数据库管理员",
+        "description": "角色描述",
+        "is_builtin": "是否内置角色。内置角色不可删除",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_rolepermission": {
+      "comment": "角色权限",
+      "columns": {
+        "id": "记录主键",
+        "role_id": "角色",
+        "permission_code": "权限编码。格式: module.action，如 databases.view",
+        "create_time": "创建时间"
+      }
+    },
+    "monitor_rulestat": {
+      "comment": "规则统计",
+      "columns": {
+        "rule_id": "规则ID",
+        "hit_count": "命中次数",
+        "correct_count": "确认准确次数",
+        "wrong_count": "确认不准次数",
+        "accuracy": "准确率",
+        "calibrated_base": "校准后基础置信度",
+        "updated_at": "更新时间"
+      }
+    },
+    "monitor_sqlplan": {
+      "comment": "SQL执行计划",
+      "columns": {
+        "id": "记录主键",
+        "config_id": "数据库",
+        "sql_digest": "SQL指纹",
+        "plan_hash": "计划指纹",
+        "plan_json": "计划(JSON)",
+        "plan_text": "计划(文本)",
+        "cost_total": "总代价",
+        "source": "来源",
+        "captured_at": "采集时间",
+        "is_current": "当前计划"
+      }
+    },
+    "monitor_userprofile": {
+      "comment": "用户配置",
+      "columns": {
+        "id": "记录主键",
+        "user_id": "用户",
+        "role_id": "角色",
+        "all_databases": "是否明确授权全部实例，默认关闭，空实例授权无访问范围",
+        "create_time": "创建时间",
+        "update_time": "更新时间"
+      }
+    },
+    "monitor_userprofiledatabase": {
+      "comment": "平台用户配置与授权实例关联",
+      "columns": {
+        "id": "记录主键",
+        "profile_id": "关联平台用户配置主键",
+        "config_id": "可访问数据库"
+      }
+    },
+    "oam_bench_run": {
+      "comment": "OAM 基准评测批次",
+      "columns": {
+        "run_id": "基准评测批次编号",
+        "split": "基准数据集分区",
+        "category": "业务或诊断类别",
+        "difficulty": "用例难度级别",
+        "policy_backend": "诊断策略后端标识",
+        "policy_version": "诊断策略版本",
+        "status": "处理状态",
+        "total": "本批次评测用例总数",
+        "success_rate": "按类别宏平均的成功率",
+        "success_rate_weighted": "按用例数加权的成功率（仅供对照）",
+        "hallucination_rate": "批次的幻觉判定比例",
+        "escalated_count": "本批次转人工或升级的用例数",
+        "avg_turns": "每条评测轨迹平均轮次",
+        "avg_tool_calls": "每条评测轨迹平均工具调用次数",
+        "per_category": "按故障类别统计的评测指标",
+        "coverage": "覆盖度报告；与成绩同屏，缺它即视为未完成",
+        "detail": "本批次评测明细",
+        "started_at": "执行开始时间",
+        "finished_at": "执行结束时间"
+      }
+    },
+    "oam_case": {
+      "comment": "OAM 用例",
+      "columns": {
+        "case_id": "基准用例编号",
+        "category": "业务或诊断类别",
+        "difficulty": "用例难度级别",
+        "db_type": "方言",
+        "symptom": "自然语言症状描述",
+        "gt_root_cause": "专家标注根因（封闭标签空间）",
+        "fix_spec": "修复规格（验证用）",
+        "fix_executable": "修复是否可在集群内直接执行校验",
+        "required_evidence": "咨询类必需证据集合（KB 文档编号，判定要求集合完全相等）",
+        "source_ticket": "来源工单",
+        "source_config_id": "用例采样的数据库实例",
+        "split": "基准数据集分区",
+        "is_deidentified": "已去标识",
+        "created_at": "创建时间"
+      }
+    },
+    "oam_kb_chunk": {
+      "comment": "OAM 知识库片段",
+      "columns": {
+        "chunk_id": "知识库片段编号",
+        "document_id": "来源文档",
+        "text": "知识库片段正文",
+        "token_count": "知识库片段估算令牌数量",
+        "split_strategy": "正文切分策略",
+        "embedding_indexed": "片段向量是否已写入检索索引"
+      }
+    },
+    "oam_kb_document": {
+      "comment": "OAM 知识库文档",
+      "columns": {
+        "doc_id": "知识库文档编号",
+        "category": "业务或诊断类别",
+        "db_types": "适用方言",
+        "title": "知识库文档标题",
+        "body": "知识库文档正文",
+        "version": "来源版本号",
+        "source_uri": "知识文档来源地址或引用",
+        "db_versions": "适用版本区间 {db_type: [min, max]}；检索须按实例真实版本过滤",
+        "ingested_at": "并入时间（新鲜度基准）",
+        "reviewed_at": "最近一次人工复核时间",
+        "approved_by": "人工复核人（并入 KB 的前置闸门）",
+        "is_active": "是否启用",
+        "updated_at": "最后更新时间"
+      }
+    },
+    "oam_kb_record": {
+      "comment": "OAM 症状-成因-动作记录",
+      "columns": {
+        "record_id": "知识规则记录编号",
+        "symptom": "归一化症状",
+        "db_types": "适用方言",
+        "candidate_causes": "候选成因；须与根因标签空间一致",
+        "probe_actions": "诊断探查动作（工具名）",
+        "fix_actions": "修复动作",
+        "source_document_id": "来源文档（溯源与版本都经此字段）",
+        "db_versions": "适用版本区间；与 KbDocument 同口径",
+        "version": "来源版本号",
+        "ingested_at": "知识规则入库时间",
+        "is_active": "是否启用"
+      }
+    },
+    "oam_retrieval_miss": {
+      "comment": "OAM 检索未命中",
+      "columns": {
+        "id": "记录主键",
+        "trajectory_id": "关联诊断轨迹编号",
+        "kb_category": "检索使用的知识库类别",
+        "query_text": "知识检索词或查询文本",
+        "db_type": "适用的数据库方言编码",
+        "top_similarity": "最高相似度；为空表示零结果",
+        "created_at": "创建时间"
+      }
+    },
+    "oam_snapshot": {
+      "comment": "OAM 冻结快照",
+      "columns": {
+        "id": "记录主键",
+        "case_id": "用例",
+        "window_start": "冻结观测窗口开始时刻",
+        "window_end": "冻结观测窗口结束时刻",
+        "kpi_series": "{metric_key: [[ts, value], ...]}；每条 ≤500 点",
+        "session_samples": "ASH 采样行",
+        "plans": "执行计划 [{sql_id, plan_text, captured_at}]",
+        "logs": "冻结窗口内的日志证据结构",
+        "config_meta": "参数与资源配置",
+        "schema_meta": "冻结数据的结构元信息"
+      }
+    },
+    "oam_step": {
+      "comment": "OAM 轨迹轮次",
+      "columns": {
+        "id": "记录主键",
+        "trajectory_id": "轨迹",
+        "turn": "诊断交互轮次",
+        "thought": "供评测使用的诊断说明摘要",
+        "tool_name": "调用的工具名称",
+        "tool_params": "工具输入参数结构",
+        "tool_error_code": "结构化错误信号",
+        "observation": "本轮观察结果结构",
+        "observation_evidence": "观测的原始证据引用（指标/算子/文档编号）",
+        "step_reward": "本轮评测奖励值",
+        "belief_entropy": "本轮诊断信念分布的熵"
+      }
+    },
+    "oam_tool_spec": {
+      "comment": "OAM 工具规格",
+      "columns": {
+        "id": "记录主键",
+        "name": "工具规格名称",
+        "db_type": "方言；空串表示通用",
+        "kind": "工具归类",
+        "params_schema": "工具参数的结构校验定义",
+        "enriched_description": "语义增强后的自然语言描述",
+        "mutating": "是否变更类；变更类一律禁止智能体直接调用",
+        "replayable": "工具是否可对冻结数据回放",
+        "is_active": "是否启用"
+      }
+    },
+    "oam_trajectory": {
+      "comment": "OAM 轨迹",
+      "columns": {
+        "traj_id": "诊断轨迹编号",
+        "case_id": "用例",
+        "config_id": "线上诊断时的目标实例",
+        "policy_backend": "诊断策略后端标识",
+        "policy_version": "诊断策略版本",
+        "report": "最终报告",
+        "passed": "验证器判定",
+        "verdict_reason": "诊断判定依据",
+        "escalated": "是否转人工",
+        "hallucinated": "审计是否发现无支撑主张",
+        "reward_total": "轨迹累计评测奖励值",
+        "reward_parts": "format/tool/answer/step 分量",
+        "turns": "轨迹交互总轮次",
+        "started_at": "执行开始时间",
+        "finished_at": "执行结束时间"
+      }
+    },
+    "process_lease": {
+      "comment": "进程租约",
+      "columns": {
+        "id": "记录主键",
+        "role": "后台角色",
+        "shard_key": "分片键",
+        "owner_id": "持有者",
+        "fencing_token": "隔离令牌",
+        "expires_at": "租约到期时间",
+        "heartbeat_at": "续租时间",
+        "metadata": "租约元数据",
+        "created_at": "创建时间",
+        "updated_at": "更新时间"
+      }
+    },
+    "django_migrations": {
+      "comment": "Django 数据库迁移应用记录",
+      "columns": {
+        "id": "迁移记录主键",
+        "app": "迁移所属应用编码",
+        "name": "迁移文件名（不含扩展名）",
+        "applied": "数据库迁移应用时间"
+      }
+    }
+  },
+  "timeseries": {
+    "metric_point": {
+      "comment": "原始指标超表，每行记录一个指标采样点",
+      "columns": {
+        "time": "指标采样时间，带时区",
+        "db_config_id": "应用元数据库中的实例编号，跨库逻辑关联",
+        "metric_key": "统一指标代码，指标单位见指标定义",
+        "value": "指标测量数值，空值表示没有有效读数",
+        "status": "采样状态标记，默认 normal，采集器可写入实例状态"
+      }
+    },
+    "collection_snapshot": {
+      "comment": "实例巡检采集快照超表",
+      "columns": {
+        "time": "巡检快照采集时间，带时区",
+        "db_config_id": "应用元数据库中的实例编号，跨库逻辑关联",
+        "status": "本轮巡检结果状态",
+        "raw_data": "按保护策略最小化后的结构化采集快照",
+        "collection_ms": "采集耗时，单位毫秒"
+      }
+    },
+    "metric_hourly": {
+      "comment": "原始指标小时连续聚合",
+      "columns": {
+        "bucket": "聚合窗口起点，带时区",
+        "db_config_id": "应用元数据库中的实例编号",
+        "metric_key": "统一指标代码",
+        "avg_value": "窗口内非空测量值的平均数",
+        "min_value": "窗口内测量值最小值",
+        "max_value": "窗口内测量值最大值",
+        "p95_value": "窗口内非空测量值的第九十五分位数",
+        "sample_count": "窗口内原始点行数"
+      }
+    },
+    "metric_daily": {
+      "comment": "原始指标日连续聚合",
+      "columns": {
+        "bucket": "聚合窗口起点，带时区",
+        "db_config_id": "应用元数据库中的实例编号",
+        "metric_key": "统一指标代码",
+        "avg_value": "窗口内非空测量值的平均数",
+        "min_value": "窗口内测量值最小值",
+        "max_value": "窗口内测量值最大值",
+        "p95_value": "窗口内非空测量值的第九十五分位数",
+        "sample_count": "窗口内原始点行数"
+      }
+    },
+    "session_sample": {
+      "comment": "活动会话采样超表",
+      "columns": {
+        "time": "会话采样时间，带时区",
+        "db_config_id": "应用元数据库中的实例编号",
+        "db_type": "采样使用的目标库方言编码",
+        "session_id": "目标库内的会话编号或进程编号",
+        "user_name": "历史目标库会话用户名，新采样按最小化规则清空",
+        "client_host": "历史会话客户端地址，新采样按最小化规则清空",
+        "db_name": "采样会话所属逻辑库标签",
+        "command": "数据库返回的会话操作状态或命令类别",
+        "state": "目标库会话状态",
+        "wait_event": "目标库报告的等待事件名称",
+        "active_secs": "查询或会话活动时间，单位秒",
+        "is_blocked": "会话是否正在等待阻塞会话释放锁",
+        "blocker_id": "直接阻塞会话编号",
+        "sql_digest": "标准化 SQL 指纹摘要",
+        "sql_text": "历史采样 SQL 文本，新采样按最小化规则清空",
+        "wait_class": "平台统一的等待事件分类",
+        "sql_id": "目标库提供的 SQL 标识",
+        "program": "目标库返回的客户端程序类型或标签",
+        "module": "目标库返回的客户端模块标签",
+        "lock_type": "争用锁类型",
+        "lock_mode": "争用锁模式",
+        "lock_object": "争用对象的定位标签",
+        "sample_gap_sec": "该轮采样间隔，单位秒",
+        "wait_secs": "锁等待持续时间，单位秒",
+        "trx_age_secs": "事务已经持续的时间，单位秒"
+      }
+    },
+    "session_ash_1m": {
+      "comment": "活动会话每分钟连续聚合",
+      "columns": {
+        "bucket": "分钟时间窗起点，带时区",
+        "db_config_id": "应用元数据库中的实例编号",
+        "wait_class": "平台统一的等待类别",
+        "sql_digest": "标准化 SQL 指纹摘要，缺失时使用空串",
+        "user_name": "历史用户名聚合维度，缺失时使用空串",
+        "db_name": "逻辑库聚合维度，缺失时使用空串",
+        "active_sec": "各采样行的采样间隔秒数之和",
+        "samples": "窗口内会话采样行数",
+        "blocked_sec": "有阻塞行的采样间隔秒数之和"
+      }
+    },
+    "sql_stat": {
+      "comment": "按实例、SQL 指纹及分片记录的性能计数增量超表",
+      "columns": {
+        "time": "增量样本采集时间，带时区",
+        "db_config_id": "应用元数据库中的实例编号",
+        "sql_digest": "本采集路径产生的 SQL 指纹",
+        "db_name": "逻辑库标签",
+        "exec_delta": "相邻采样之间执行次数增量",
+        "elapsed_ms_delta": "相邻采样之间总执行耗时增量，毫秒",
+        "rows_delta": "相邻采样之间处理行数增量",
+        "reads_delta": "相邻采样之间读计数增量，口径由目标方言决定",
+        "sql_text_sample": "历史 SQL 样本文本，新采样按最小化规则清空",
+        "set_name": "TDSQL 采集分片标识，无分片时为空串",
+        "lock_ms_delta": "相邻采样之间锁等待耗时增量，毫秒",
+        "cpu_ms_delta": "相邻采样之间 CPU 耗时增量，毫秒",
+        "tmp_tables_delta": "创建临时表的次数增量",
+        "tmp_disk_delta": "创建磁盘临时表的次数增量",
+        "sort_merge_delta": "排序归并趟数增量",
+        "sort_rows_delta": "排序行数增量",
+        "scan_delta": "扫描计数增量",
+        "full_join_delta": "全连接扫描计数增量",
+        "no_index_delta": "未使用索引计数增量",
+        "errors_delta": "SQL 执行错误计数增量",
+        "sql_example": "历史 SQL 示例，新采样按最小化规则清空"
+      }
+    }
+  },
+  "simulator": {
+    "bsim_customer": {
+      "comment": "银行业务模拟器客户样本",
+      "columns": {
+        "customer_id": "模拟客户主键",
+        "customer_no": "模拟客户业务编号",
+        "name": "模拟客户姓名",
+        "id_type": "模拟证件种类编码",
+        "id_no": "模拟证件号码",
+        "mobile": "模拟联系电话",
+        "cust_level": "模拟客户等级",
+        "created_at": "客户样本生成时间"
+      }
+    },
+    "bsim_account": {
+      "comment": "银行业务模拟器账户样本",
+      "columns": {
+        "account_id": "模拟账户主键",
+        "account_no": "模拟账户业务编号",
+        "customer_id": "关联模拟客户主键",
+        "account_type": "模拟账户类别",
+        "currency": "账户币种代码",
+        "balance": "账面余额",
+        "available_balance": "可用余额",
+        "status": "账户状态编码",
+        "opened_at": "模拟开户时间",
+        "updated_at": "样本最后更新时间"
+      }
+    },
+    "bsim_transaction": {
+      "comment": "银行业务模拟器交易流水",
+      "columns": {
+        "tx_id": "模拟交易主键",
+        "tx_no": "模拟交易业务编号",
+        "account_id": "关联模拟账户主键",
+        "tx_type": "交易类型",
+        "amount": "交易金额",
+        "balance_after": "交易后的账面余额",
+        "channel": "模拟交易渠道",
+        "counterparty_account": "模拟对手账户号",
+        "remark": "模拟交易备注",
+        "tx_time": "模拟交易发生时间"
+      }
+    },
+    "bsim_loan": {
+      "comment": "银行业务模拟器贷款样本",
+      "columns": {
+        "loan_id": "模拟贷款主键",
+        "loan_no": "模拟贷款业务编号",
+        "account_id": "关联模拟账户主键",
+        "principal": "模拟贷款本金",
+        "rate": "模拟贷款利率",
+        "start_date": "模拟起贷日期",
+        "term_days": "模拟贷款期限，单位天",
+        "accrued_interest": "模拟已累计利息",
+        "status": "模拟贷款状态"
+      }
+    },
+    "bsim_daily_summary": {
+      "comment": "银行业务模拟器账户日汇总",
+      "columns": {
+        "summary_id": "账户日汇总主键",
+        "summary_date": "汇总所属交易日",
+        "account_id": "关联模拟账户主键",
+        "deposit_count": "当日存入交易笔数",
+        "deposit_amount": "当日存入总金额",
+        "withdraw_count": "当日取出交易笔数",
+        "withdraw_amount": "当日取出总金额",
+        "eod_balance": "日终余额"
+      }
+    },
+    "bsim_audit_log": {
+      "comment": "银行业务模拟器操作样本日志",
+      "columns": {
+        "log_id": "模拟操作日志主键",
+        "op_type": "模拟操作类别",
+        "op_user": "模拟操作用户标签",
+        "op_time": "模拟操作发生时间",
+        "detail": "模拟操作明细"
+      }
+    }
+  }
+}

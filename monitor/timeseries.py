@@ -396,6 +396,9 @@ class TimeseriesStorage:
             except Exception as e:
                 logger.info(f"[Timeseries] sql_stat 保留策略可能已存在: {e}")
 
+            from monitor.schema_catalog import apply_comments, load_catalog
+            apply_comments(cur, load_catalog()['timeseries'])
+
             logger.info("[Timeseries] 超表初始化完成")
             return True
 

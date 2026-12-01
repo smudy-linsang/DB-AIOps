@@ -10,8 +10,18 @@ DDL 差异集中在本模块; DML 通过参数化 SQL 统一。
   - 参数占位符: mysql/tdsql/gbase/pgsql 用 %s; oracle 用 :name
 """
 import logging
+import re
+
+from monitor.schema_catalog import chinese, load_catalog
 
 logger = logging.getLogger('bank_simulator')
+
+def _comment_literal(value):
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _row_values(row):
+    return tuple(row.values()) if isinstance(row, dict) else row
 
 
 class Dialect:
@@ -122,6 +132,14 @@ class Dialect:
             self.ddl_audit_log(),
         ]
 
+    def comment_ddl(self, cursor):
+        if self.name not in ('pgsql', 'oracle'):
+            return
+        for table, item in load_catalog()['simulator'].items():
+            yield f"COMMENT ON TABLE {table} IS {_comment_literal(item['comment'])}"
+            for column, note in item['columns'].items():
+                yield f"COMMENT ON COLUMN {table}.{column} IS {_comment_literal(note)}"
+
     def indexes(self):
         return [
             "CREATE INDEX idx_bsim_acct_cust ON bsim_account(customer_id)",
@@ -138,6 +156,69 @@ class Dialect:
 
 class MySQLDialect(Dialect):
     name = 'mysql'
+
+    def all_ddl(self):
+        catalog = load_catalog()['simulator']
+        statements = []
+        for ddl in super().all_ddl():
+            name = re.search(r'CREATE TABLE IF NOT EXISTS ([a-z_]+)', ddl)[1]
+            item = catalog[name]
+            lines = ddl.strip().splitlines()
+            for index, line in enumerate(lines[1:-1], 1):
+                body = line.rstrip()
+                column = body.split()[0]
+                suffix = ',' if body.endswith(',') else ''
+                lines[index] = f"{body.removesuffix(',')} COMMENT {_comment_literal(item['columns'][column])}{suffix}"
+            lines[-1] += f" COMMENT={_comment_literal(item['comment'])}"
+            statements.append('\n'.join(lines))
+        return statements
+
+    def comment_ddl(self, cursor):
+        catalog = load_catalog()['simulator']
+        placeholders = ', '.join(['%s'] * len(catalog))
+        cursor.execute(
+            "SELECT table_name, table_comment FROM information_schema.tables "
+            f"WHERE table_schema = DATABASE() AND table_name IN ({placeholders})",
+            tuple(catalog),
+        )
+        table_comments = dict(map(_row_values, cursor.fetchall()))
+        cursor.execute(
+            "SELECT table_name, column_name, column_comment FROM information_schema.columns "
+            f"WHERE table_schema = DATABASE() AND table_name IN ({placeholders})",
+            tuple(catalog),
+        )
+        column_comments = {
+            (table, column): note for table, column, note in map(_row_values, cursor.fetchall())
+        }
+        for table, item in catalog.items():
+            if table not in table_comments:
+                continue
+            clauses = []
+            if not chinese(table_comments[table]):
+                clauses.append(f"COMMENT = {_comment_literal(item['comment'])}")
+            missing = [
+                column for column in item['columns']
+                if (table, column) in column_comments and not chinese(column_comments[table, column])
+            ]
+            if missing:
+                # MODIFY COLUMN requires the complete current definition, including
+                # attributes added after the fixture was first provisioned.
+                cursor.execute(f"SHOW CREATE TABLE `{table}`")
+                ddl = _row_values(cursor.fetchone())[1]
+                for column in missing:
+                    match = re.search(rf"^\s*`{column}` (.+?)\s*,?$", ddl, re.M)
+                    if not match:
+                        raise ValueError(f"无法从模拟器表定义读取 {table}.{column}")
+                    definition = match[1]
+                    if column_comments[table, column]:
+                        definition, replaced = re.subn(
+                            r"\s+COMMENT '(?:[^'\\]|\\.|'')*'$", "", definition)
+                        if not replaced:
+                            raise ValueError(f"无法保留模拟器字段属性 {table}.{column}")
+                    note = _comment_literal(item['columns'][column])
+                    clauses.append(f"MODIFY COLUMN `{column}` {definition} COMMENT {note}")
+            if clauses:
+                yield f"ALTER TABLE `{table}` " + ', '.join(clauses)
 
 
 class PgSQLDialect(Dialect):

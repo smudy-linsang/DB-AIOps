@@ -365,3 +365,5 @@ MIT License
 **Happy Monitoring! 🎉**
 
 生产多节点部署见 [v3.0.1 容器高可用部署](deploy/ha/README.md)。
+
+[v3.0.1 系统文档集](docs/v3.0.1/README.md) 提供架构、数据字典、部署、使用与运维排障手册。

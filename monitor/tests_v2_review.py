@@ -507,11 +507,11 @@ class ProcessLeaseTests(TestCase):
     def test_expired_lease_can_be_taken_over(self):
         from datetime import timedelta
         from monitor.models import ProcessLease
-        from monitor.process_lease import ProcessLeaseGuard
+        from monitor.process_lease import ProcessLeaseGuard, _database_now
 
         ProcessLease.objects.create(
             role='sentinel', shard_key='global', owner_id='dead-node',
-            fencing_token=7, expires_at=timezone.now() - timedelta(seconds=1))
+            fencing_token=7, expires_at=_database_now() - timedelta(seconds=1))
         leader = ProcessLeaseGuard('sentinel', owner_id='replacement')
         self.assertTrue(leader.acquire())
         self.assertEqual(leader.fencing_token, 8)

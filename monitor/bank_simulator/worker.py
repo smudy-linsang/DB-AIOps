@@ -185,6 +185,20 @@ class BankWorker:
             if not ok:
                 logger.warning("[%s] DDL 失败: %s\n  SQL: %s",
                                self.cfg.name, err, ddl.strip()[:200])
+        cursor = self.conn.cursor()
+        try:
+            # Materialize before running ALTER TABLE on another cursor.
+            statements = list(self.dialect.comment_ddl(cursor))
+        except Exception as exc:
+            self.conn.rollback()
+            logger.warning('[%s] 获取模拟器注释计划失败: %s', self.cfg.name, type(exc).__name__)
+            statements = []
+        finally:
+            cursor.close()
+        for statement in statements:
+            ok, _ = self._exec_ddl_safe(statement, ignore_exists=False)
+            if not ok:
+                logger.warning('[%s] 模拟器对象注释未写入', self.cfg.name)
         for idx in self.dialect.indexes():
             self._exec_ddl_safe(idx, ignore_exists=True)
         logger.info("[%s] schema 就绪", self.cfg.name)
