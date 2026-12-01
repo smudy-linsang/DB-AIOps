@@ -19,7 +19,7 @@ import time
 from apscheduler.schedulers.blocking import BlockingScheduler
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import F, OuterRef, Subquery
 from django.utils import timezone
 
@@ -32,6 +32,7 @@ from monitor.baseline_engine import BaselineEngine
 from monitor.capacity_engine import CapacityEngine
 from monitor.health_engine import HealthEngine
 from monitor.models import DatabaseConfig, MonitorLog
+from monitor.regional_collection import central_configs, central_ownership
 from monitor.api_views import get_effective_alert_config
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,8 @@ class Command(BaseCommand):
         if options.get('once'):
             print(f"[{datetime.datetime.now()}] 单轮采集模式 (--once)")
             self.monitor_job()
+            if appconf.get('REGIONAL_COLLECTION_ENABLED'):
+                self.regional_job()
             return
 
         print(f"[{datetime.datetime.now()}] 全栈监控守护进程 v3.0 (Phase 2 智能增强版 + 模块化Checkers) 已启动")
@@ -155,6 +158,8 @@ class Command(BaseCommand):
         scheduler.add_job(self.monitor_job, 'interval',
                           seconds=appconf.get('MONITOR_DISPATCH_INTERVAL_SEC'))
         scheduler.add_job(self.alert_housekeeping_job, 'interval', seconds=60)
+        if appconf.get('REGIONAL_COLLECTION_ENABLED'):
+            scheduler.add_job(self.regional_job, 'interval', seconds=appconf.get('MONITOR_DISPATCH_INTERVAL_SEC'))
 
         self._pending = {}
         self._last_heartbeat = 0.0
@@ -187,6 +192,9 @@ class Command(BaseCommand):
         # 全局扫描只由首分片执行。
         if self.shard.index != 0:
             return
+        if appconf.get('REGIONAL_COLLECTION_ENABLED'):
+            from monitor.regional_processor import prune_receipts
+            prune_receipts()
         try:
             from monitor.self_monitor import run_heartbeat_check
             res = run_heartbeat_check()
@@ -205,6 +213,9 @@ class Command(BaseCommand):
         try:
             if getattr(self, '_leader', None):
                 self._leader.assert_leader()
+            if appconf.get('REGIONAL_COLLECTION_ENABLED') and not central_configs(
+                    DatabaseConfig.objects.filter(pk=config.pk, is_active=True)).exists():
+                return
             checker_class = self.CHECKER_MAP.get(config.db_type)
             if checker_class:
                 checker = checker_class(self)
@@ -273,6 +284,12 @@ class Command(BaseCommand):
                     logger.exception('实例 %s 的采集任务失败', pk)
         return max(0, COLLECT_WORKERS - len(self._pending))
 
+    def regional_job(self):
+        self._leader.assert_leader()
+        connection.close_if_unusable_or_obsolete()
+        from monitor.regional_processor import drain_pending
+        drain_pending(self)
+
     def monitor_job(self):
         self._leader.assert_leader()
         connection.close_if_unusable_or_obsolete()
@@ -281,7 +298,7 @@ class Command(BaseCommand):
 
         now = timezone.now()
         last_sample = MonitorLog.objects.filter(config_id=OuterRef('pk')).order_by('-create_time', '-pk')
-        configs = self.shard.restrict(DatabaseConfig.objects.filter(is_active=True)).annotate(
+        configs = self.shard.restrict(central_configs(DatabaseConfig.objects.filter(is_active=True))).annotate(
             last_sample_at=Subquery(last_sample.values('create_time')[:1]),
         ).order_by(F('last_sample_at').asc(nulls_first=True), 'pk')
 
@@ -311,23 +328,43 @@ class Command(BaseCommand):
             report('collector', {'shard': self.shard.key, 'in_flight': len(getattr(self, '_pending', ()))})
             self._last_heartbeat = beat_at
 
-    def process_result(self, config, current_status, data):
+    def process_result(self, config, current_status, data, *, regional_sample=None, live=True):
         """统一结果处理和告警逻辑（v3.0：Phase 2 智能引擎集成）"""
 
         if getattr(self, '_leader', None):
             self._leader.assert_leader()
+        if regional_sample is None and appconf.get('REGIONAL_COLLECTION_ENABLED'):
+            with central_ownership(config.pk) as owned:
+                if owned:
+                    return self._process_result(config, current_status, data)
+                return
+        return self._process_result(config, current_status, data, regional_sample=regional_sample, live=live)
+
+    def _process_result(self, config, current_status, data, *, regional_sample=None, live=True):
         from monitor.collection_privacy import minimize_observation
         data = minimize_observation(data)
         # 计数器型指标先算增量, 使其进入 MonitorLog 供检测/验证使用
         if current_status == 'UP':
             self._compute_counter_deltas(config, data)
+            if config.db_type == 'oracle':
+                from monitor.oracle_rates import enrich_oracle_sample
+                before = regional_sample.observed_at if regional_sample else None
+                enrich_oracle_sample(config, data, before=before)
+
+        if regional_sample:
+            from monitor.regional_processor import persist_metrics
+            persist_metrics(regional_sample, current_status, data)
+            if not live:
+                return
 
         def notify(title, body):
-            self.send_alert(config, title, body)
+            if regional_sample:
+                transaction.on_commit(lambda: self.send_alert(config, title, body), robust=True)
+            else:
+                self.send_alert(config, title, body)
 
         am = AlertManager(config, notify)
-
-        observed_at = timezone.now().isoformat()
+        observed_at = (regional_sample.observed_at if regional_sample else timezone.now()).isoformat()
 
         def evidence(metric, value, threshold=None):
             return {'source': 'collector', 'metric': metric, 'value': value,
@@ -428,8 +465,13 @@ class Command(BaseCommand):
             # ======================================
             # D. Phase 2: 智能引擎分析
             # ======================================
-            if ENABLE_PHASE2_ENGINES:
+            if ENABLE_PHASE2_ENGINES and not regional_sample:
                 self._run_phase2_analysis(config, data, am)
+
+        if regional_sample:
+            if current_status == 'UP':
+                transaction.on_commit(lambda: self._emit_phase6_events(config, data), robust=True)
+            return
 
         # --- 3. 记录监控日志 ---
         MonitorLog.objects.create(

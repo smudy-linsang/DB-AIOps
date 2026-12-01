@@ -1,0 +1,27 @@
+services:
+  gateway:
+    image: nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8
+    restart: unless-stopped
+    environment:
+      REGIONAL_UPSTREAM: "${REGIONAL_UPSTREAM:?}"
+      REGIONAL_UPSTREAM_HOST: "${REGIONAL_UPSTREAM_HOST:?}"
+      REGIONAL_GATEWAY_TOKEN: "${REGIONAL_GATEWAY_TOKEN:?}"
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        envsubst '$$REGIONAL_UPSTREAM $$REGIONAL_UPSTREAM_HOST $$REGIONAL_GATEWAY_TOKEN' < /run/regional-gateway.conf.template > /tmp/regional-nginx.conf
+        exec nginx -c /tmp/regional-nginx.conf -g 'daemon off;'
+    volumes:
+      - ./gateway.conf.template:/run/regional-gateway.conf.template:ro
+      - "${REGIONAL_GATEWAY_TLS_DIR:?}:/run/regional-tls:ro"
+    ports:
+      - "${REGIONAL_GATEWAY_BIND:?}:${REGIONAL_GATEWAY_PORT:-8443}:8443"
+    networks: [receiver]
+    security_opt:
+      - no-new-privileges:true
+networks:
+  receiver:
+    external: true
+    name: "${REGIONAL_RECEIVER_NETWORK:?}"

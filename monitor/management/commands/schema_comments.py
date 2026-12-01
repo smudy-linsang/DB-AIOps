@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 
-from monitor.schema_catalog import apply_comments, check_shape, load_catalog, missing_comments, read_relations
+from monitor.schema_catalog import apply_comments, check_shape, load_current_catalog, missing_comments, read_relations
 from monitor.timeseries import get_timeseries_storage
 
 
@@ -41,7 +41,7 @@ class Command(BaseCommand):
                 self.inspect(cursor, 'timeseries', options['check'])
 
     def inspect(self, cursor, scope, check_only):
-        catalog = load_catalog()[scope]
+        catalog = load_current_catalog()[scope]
         if not check_only:
             try:
                 changed = apply_comments(cursor, catalog)

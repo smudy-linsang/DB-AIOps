@@ -9,6 +9,7 @@ Phase 6A: 哨兵 + ASH-lite 采样 (phase6/10 §2.1/§2.2)。
 由 management command start_sentinel 驱动。
 """
 import logging
+
 import threading
 import time
 from collections import OrderedDict
@@ -17,6 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 from django.conf import settings
 from django.db import close_old_connections, connection as dj_conn
 from django.utils import timezone
+
+from monitor.regional_collection import central_configs, central_ownership
 
 logger = logging.getLogger("monitor.sentinel")
 
@@ -754,13 +757,14 @@ class InstanceSentinel:
         while not self._stop.is_set():
             try:
                 close_old_connections()
-                now = time.time()
-                if now - last_probe_at >= probe_interval:
-                    self.probe()
-                    last_probe_at = now
-                if time.time() - self.last_ash_at >= self.ash_interval_eff:
-                    self.ash_sample()
-                    self.last_ash_at = time.time()
+                with central_ownership(self.config.id) as owned:
+                    now = time.time()
+                    if owned and now - last_probe_at >= probe_interval:
+                        self.probe()
+                        last_probe_at = now
+                    if owned and time.time() - self.last_ash_at >= self.ash_interval_eff:
+                        self.ash_sample()
+                        self.last_ash_at = time.time()
             except Exception as e:
                 logger.exception("[哨兵] %s 主循环异常，本轮跳过: %s",
                                  self.config.name, e)
@@ -813,7 +817,7 @@ class SentinelManager:
               否则哨兵一直用启动时快照的旧配置连接，并持续误报 instance_down
         """
         from monitor.models import DatabaseConfig
-        active = {c.id: c for c in DatabaseConfig.objects.filter(is_active=True)
+        active = {c.id: c for c in central_configs(DatabaseConfig.objects.filter(is_active=True))
                   if c.db_type in self.SUPPORTED}
 
         for cid, cfg in active.items():
@@ -875,7 +879,7 @@ class PooledSentinelManager:
 
     def _refresh(self, now):
         from monitor.models import DatabaseConfig
-        eligible = DatabaseConfig.objects.filter(is_active=True, db_type__in=SentinelManager.SUPPORTED)
+        eligible = central_configs(DatabaseConfig.objects.filter(is_active=True, db_type__in=SentinelManager.SUPPORTED))
         configs = {cfg.pk: cfg for cfg in self.shard.restrict(eligible)}
         for pk, sentinel in list(self.instances.items()):
             if pk in self.in_flight:
@@ -894,13 +898,16 @@ class PooledSentinelManager:
     def _sample(self, sentinel, probe, ash):
         try:
             self.leader.assert_leader()
-            if probe:
-                sentinel.probe()
-            elif ash and not sentinel.consecutive_fail:
-                sentinel._connect()
-            if ash and sentinel.conn is not None:
-                self.leader.assert_leader()
-                sentinel.ash_sample()
+            with central_ownership(sentinel.config.id) as owned:
+                if not owned:
+                    return
+                if probe:
+                    sentinel.probe()
+                elif ash and not sentinel.consecutive_fail:
+                    sentinel._connect()
+                if ash and sentinel.conn is not None:
+                    self.leader.assert_leader()
+                    sentinel.ash_sample()
         finally:
             # Concurrent slots bound both threads and target connections.
             sentinel._close_conn()

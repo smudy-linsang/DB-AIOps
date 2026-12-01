@@ -448,6 +448,15 @@ COLLECT_TIMEOUT_SEC = int(os.environ.get('COLLECT_TIMEOUT_SEC', 60))
 # 并发采集线程数
 COLLECT_WORKERS = int(os.environ.get('COLLECT_WORKERS', 20))
 MONITOR_SHARD_COUNT = int(os.environ.get('MONITOR_SHARD_COUNT', 1))
+REGIONAL_COLLECTION_ENABLED = os.environ.get('REGIONAL_COLLECTION_ENABLED', '').lower() in ('true', '1')
+REGIONAL_GATEWAY_TOKEN_SHA256 = os.environ.get('REGIONAL_GATEWAY_TOKEN_SHA256', '')
+import json as _regional_json
+REGIONAL_COLLECTOR_TOKEN_HASHES = _regional_json.loads(os.environ.get('REGIONAL_COLLECTOR_TOKEN_HASHES', '{}'))
+REGIONAL_TARGETS = _regional_json.loads(os.environ.get('REGIONAL_TARGETS', '{}'))
+if not isinstance(REGIONAL_TARGETS, dict):
+    raise ValueError('REGIONAL_TARGETS 必须为以实例编号为键的对象')
+REGIONAL_OUTBOX_MAX_ROWS = int(os.environ.get('REGIONAL_OUTBOX_MAX_ROWS', 20000))
+
 MONITOR_DISPATCH_INTERVAL_SEC = int(os.environ.get('MONITOR_DISPATCH_INTERVAL_SEC', 2))
 SENTINEL_WORKERS = int(os.environ.get('SENTINEL_WORKERS', 16))
 

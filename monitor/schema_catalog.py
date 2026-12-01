@@ -14,6 +14,25 @@ def load_catalog():
     return json.loads(path.read_text(encoding='utf-8'))
 
 
+@lru_cache(maxsize=1)
+def load_current_catalog():
+    """Extend the frozen release catalog with comments from later migrations."""
+    from copy import deepcopy
+
+    from monitor.models import DatabaseConfig, RegionalSample
+
+    catalog = deepcopy(load_catalog())
+    platform = catalog['platform']
+    for name in ('regional_collector', 'regional_epoch'):
+        field = DatabaseConfig._meta.get_field(name)
+        platform[DatabaseConfig._meta.db_table]['columns'][field.column] = field.db_comment
+    platform[RegionalSample._meta.db_table] = {
+        'comment': RegionalSample._meta.db_table_comment,
+        'columns': {field.column: field.db_comment for field in RegionalSample._meta.local_fields},
+    }
+    return catalog
+
+
 def read_relations(cursor, catalog):
     """Read physical column metadata from the active schema search path."""
     cursor.execute("""

@@ -117,20 +117,20 @@ class OracleChecker(BaseDBChecker):
         # 4. 性能指标 (performance)
         # =============================================
         cursor.execute("""
-            SELECT value FROM v$sysstat WHERE name='user calls'
+            SELECT i.instance_number, i.startup_time, d.dbid, SYS_CONTEXT('USERENV', 'CON_ID'),
+                   CAST(SYSTIMESTAMP AT TIME ZONE 'UTC' AS TIMESTAMP),
+                   s.name, s.value
+            FROM v$sysstat s CROSS JOIN v$instance i CROSS JOIN v$database d
+            WHERE s.name IN ('execute count', 'user calls', 'user commits', 'user rollbacks')
         """)
-        user_calls = int(cursor.fetchone()[0])
-        qps = round(user_calls / uptime, 2) if uptime > 0 else 0
-
-        cursor.execute("""
-            SELECT value FROM v$sysstat WHERE name='user commits'
-        """)
-        user_commits = int(cursor.fetchone()[0])
-        cursor.execute("""
-            SELECT value FROM v$sysstat WHERE name='user rollbacks'
-        """)
-        user_rollbacks = int(cursor.fetchone()[0])
-        tps = round((user_commits + user_rollbacks) / uptime, 2) if uptime > 0 else 0
+        oracle_counters = {}
+        for instance_number, booted_at, dbid, con_id, sampled_at, stat_name, value in cursor.fetchall():
+            if not oracle_counters:
+                oracle_counters = {
+                    "scope": [dbid, instance_number, con_id, booted_at.isoformat()],
+                    "sampled_at": sampled_at.isoformat(),
+                }
+            oracle_counters[stat_name] = int(value)
 
         # 缓冲区缓存命中率
         try:
@@ -643,8 +643,7 @@ class OracleChecker(BaseDBChecker):
             "temp_tablespaces": temp_tablespaces,
 
             # 性能
-            "qps": qps,
-            "tps": tps,
+            "oracle_counters": oracle_counters,
             "buffer_cache_hit_ratio": buffer_cache_hit_ratio,
             "buffer_hit_ratio": buffer_cache_hit_ratio,
             "sga_size_mb": sga_size_mb,

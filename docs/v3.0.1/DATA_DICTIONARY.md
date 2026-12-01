@@ -4,7 +4,7 @@
 
 | 存储域 | 对象 | 字段 | 说明 |
 | --- | ---: | ---: | --- |
-| 平台元数据库 | 98 | 890 | 业务、隐式多对多、Django 框架和迁移记录 |
+| 平台元数据库 | 99 | 901 | 业务、隐式多对多、Django 框架和迁移记录 |
 | 时序库 | 7 | 81 | 四个采样超表与三个连续聚合 |
 | 可选银行业务模拟器 | 6 | 50 | 独立测试目标内的六张模拟表 |
 
@@ -1033,10 +1033,17 @@ Agent排查轨迹
 | autonomy_level | integer | 是 | — | 自治等级。留空表示跟随全局默认; 0-3 逐级放权 | — |
 | collect_interval_sec | integer | 否 | ORM：60 | 指标采集周期(秒)。默认60秒 (支持10s-3600s) | — |
 | template_name | character varying(64) | 否 | ORM：'' | 配置模板名称。如 standard_oracle / high_frequency_mysql | — |
+| regional_collector | character varying(64) | 否 | ORM：'' | 区域采集器标识，留空使用中心采集 | — |
+| regional_epoch | uuid | 是 | — | 当前区域采集分配批次，重新分配时轮换 | — |
 
 **数据库约束**
 
 - `monitor_databaseconfig_pkey`。 `PRIMARY KEY (id)`
+
+**附加索引**
+
+- `monitor_databaseconfig_regional_collector_904fc4e8`。 `CREATE INDEX monitor_databaseconfig_regional_collector_904fc4e8 ON public.monitor_databaseconfig USING btree (regional_collector)`
+- `monitor_databaseconfig_regional_collector_904fc4e8_like`。 `CREATE INDEX monitor_databaseconfig_regional_collector_904fc4e8_like ON public.monitor_databaseconfig USING btree (regional_collector varchar_pattern_ops)`
 
 ### monitor_databasemetricprofile
 
@@ -2056,6 +2063,33 @@ LLM调用日志
 - `monitor_rcafeedback_incident_id_7a886b7f`。 `CREATE INDEX monitor_rcafeedback_incident_id_7a886b7f ON public.monitor_rcafeedback USING btree (incident_id)`
 - `monitor_rcafeedback_rule_id_b2cd58be`。 `CREATE INDEX monitor_rcafeedback_rule_id_b2cd58be ON public.monitor_rcafeedback USING btree (rule_id)`
 - `monitor_rcafeedback_rule_id_b2cd58be_like`。 `CREATE INDEX monitor_rcafeedback_rule_id_b2cd58be_like ON public.monitor_rcafeedback USING btree (rule_id varchar_pattern_ops)`
+
+### monitor_regionalsample
+
+区域采集样本收据与待处理数据
+
+| 字段 | PostgreSQL 类型 | 可空 | 默认值或生成方式 | 业务说明 | 关系和编码 |
+| --- | --- | --- | --- | --- | --- |
+| sample_id | uuid | 否 | — | 采样时生成的唯一编号，重复投递复用此编号 | 主键 |
+| epoch | uuid | 否 | — | 采样时生效的区域分配批次 | — |
+| collector | character varying(64) | 否 | — | 提交样本的区域采集器标识 | — |
+| kind | character varying(8) | 否 | — | 采样种类，metrics 或 ash | — |
+| observed_at | timestamp with time zone | 否 | — | 区域节点采样时间 | — |
+| received_at | timestamp with time zone | 否 | ORM：首次保存时赋时间 | 中心确认持久化时间 | — |
+| applied_at | timestamp with time zone | 是 | — | 中心完成处理时间 | — |
+| payload | jsonb | 否 | — | 经过数据最小化后的待处理样本，处理后清空 | — |
+| config_id | bigint | 否 | — | 纳管数据库实例编号 | 外键 → monitor_databaseconfig.id；ORM 删除行为 CASCADE |
+
+**数据库约束**
+
+- `monitor_regionalsamp_config_id_d8715d41_fk_monitor_d`。 `FOREIGN KEY (config_id) REFERENCES monitor_databaseconfig(id) DEFERRABLE INITIALLY DEFERRED`
+- `monitor_regionalsample_pkey`。 `PRIMARY KEY (sample_id)`
+- `regional_sample_timestamp_unique`。 `UNIQUE (config_id, epoch, kind, observed_at)`
+
+**附加索引**
+
+- `monitor_regionalsample_config_id_d8715d41`。 `CREATE INDEX monitor_regionalsample_config_id_d8715d41 ON public.monitor_regionalsample USING btree (config_id)`
+- `regional_sample_pending_idx`。 `CREATE INDEX regional_sample_pending_idx ON public.monitor_regionalsample USING btree (config_id, applied_at, observed_at)`
 
 ### monitor_remediationplan
 

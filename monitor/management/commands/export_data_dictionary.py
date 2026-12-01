@@ -10,12 +10,12 @@ from django.db.models import NOT_PROVIDED
 
 from monitor.bank_simulator.dialect import get_dialect
 from monitor.management.commands.schema_comments import platform_cursor
-from monitor.schema_catalog import check_shape, load_catalog, read_relations
+from monitor.schema_catalog import check_shape, load_current_catalog, read_relations
 from monitor.timeseries import get_timeseries_storage
 
 
 def pg_details(cursor, section):
-    expected = load_catalog()[section]
+    expected = load_current_catalog()[section]
     data = read_relations(cursor, expected)
     if issues := check_shape(expected, data):
         raise CommandError('、'.join(issues))
@@ -126,7 +126,7 @@ def render_relations(lines, data, fields):
 
 
 def render_simulator(lines):
-    catalog = load_catalog()['simulator']
+    catalog = load_current_catalog()['simulator']
     variants = {}
     for kind in ('mysql', 'pgsql', 'oracle'):
         dialect = get_dialect(kind)
@@ -168,7 +168,7 @@ class Command(BaseCommand):
             '字段说明来自冻结的中文注释目录。模拟器使用对应方言 DDL。', '',
             '| 存储域 | 对象 | 字段 | 说明 |', '| --- | ---: | ---: | --- |',
         ]
-        comments = load_catalog()
+        comments = load_current_catalog()
         for name, label, note in (
             ('platform', '平台元数据库', '业务、隐式多对多、Django 框架和迁移记录'),
             ('timeseries', '时序库', '四个采样超表与三个连续聚合'),

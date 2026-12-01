@@ -24,9 +24,10 @@ def collect_single_db(self, config_id):
     """采集单个数据库的指标（v3.0: 使用模块化 Checker）"""
     from monitor.models import DatabaseConfig, MonitorLog
     from monitor.checkers import CHECKER_MAP
+    from monitor.regional_collection import central_configs
 
     try:
-        config = DatabaseConfig.objects.get(id=config_id, is_active=True)
+        config = central_configs(DatabaseConfig.objects.filter(is_active=True)).get(id=config_id)
     except DatabaseConfig.DoesNotExist:
         logger.warning(f"[Celery] 数据库配置 {config_id} 不存在或已禁用")
         return {'status': 'skipped', 'config_id': config_id}
@@ -72,7 +73,9 @@ def collect_all_databases():
     """采集所有活跃数据库（分发子任务）"""
     from monitor.models import DatabaseConfig
 
-    configs = DatabaseConfig.objects.filter(is_active=True)
+    from monitor.regional_collection import central_configs
+
+    configs = central_configs(DatabaseConfig.objects.filter(is_active=True))
     task_ids = []
 
     for config in configs:

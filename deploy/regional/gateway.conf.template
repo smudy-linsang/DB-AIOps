@@ -1,0 +1,33 @@
+pid /tmp/nginx.pid;
+events {}
+http {
+    client_body_temp_path /tmp/regional-client-body;
+    proxy_temp_path /tmp/regional-proxy;
+    fastcgi_temp_path /tmp/regional-fastcgi;
+    uwsgi_temp_path /tmp/regional-uwsgi;
+    scgi_temp_path /tmp/regional-scgi;
+    server {
+        listen 8443 ssl;
+        server_name _;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        ssl_certificate /run/regional-tls/server.crt;
+        ssl_certificate_key /run/regional-tls/server.key;
+        ssl_client_certificate /run/regional-tls/client-ca.crt;
+        ssl_verify_client on;
+        ssl_verify_depth 2;
+        client_max_body_size 256k;
+        client_body_timeout 10s;
+        access_log off;
+
+        location = /api/v1/regional-collection/samples/ {
+            proxy_pass http://${REGIONAL_UPSTREAM};
+            proxy_set_header Host ${REGIONAL_UPSTREAM_HOST};
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Regional-Gateway "${REGIONAL_GATEWAY_TOKEN}";
+            proxy_connect_timeout 3s;
+            proxy_read_timeout 8s;
+        }
+        location / { return 404; }
+    }
+}

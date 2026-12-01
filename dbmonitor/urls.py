@@ -79,6 +79,7 @@ from monitor.api_views_phase8 import (
     LlmRoutesView, CopilotChatView, QuickAssessmentView,
 )
 from monitor.observability import prometheus_metrics_view
+from monitor.regional_collection import regional_samples
 from monitor.healthcheck import LivenessView, PlatformHealthCheckView, ReadinessView
 from monitor.api_views_system import (
     SystemHealthView, SystemComponentsView, SystemDegradationsView,
@@ -127,6 +128,7 @@ urlpatterns = [
 
     # ========== REST API v1 ==========
     path('api/v1/health/', HealthCheckView.as_view()),
+    path('api/v1/regional-collection/samples/', regional_samples),
     path('api/v1/auth/login/', LoginView.as_view()),
     path('api/v1/auth/logout/', LogoutView.as_view()),
     path('api/v1/databases/', DatabaseListView.as_view()),

@@ -544,8 +544,8 @@ const DatabaseDetail = () => {
   // 所有 hooks 必须在条件返回之前调用（React Hooks 规则）
   const keyMetricPairs = [
     { key: 'active_connections', label: '活跃会话', color: CHART_COLORS.active_connections, yAxisIndex: 1 },
-    { key: 'qps', label: 'QPS', color: CHART_COLORS.qps, yAxisIndex: 0 },
-    { key: 'tps', label: 'TPS', color: CHART_COLORS.tps, yAxisIndex: 0 },
+    { key: 'qps', label: dbType === 'oracle' ? 'SQL 执行次数/秒' : 'QPS', color: CHART_COLORS.qps, yAxisIndex: 0 },
+    { key: 'tps', label: dbType === 'oracle' ? '事务/秒' : 'TPS', color: CHART_COLORS.tps, yAxisIndex: 0 },
     { key: 'buffer_hit_ratio', label: '缓冲命中率', color: CHART_COLORS.buffer_hit_ratio, yAxisIndex: 0 },
   ];
 
@@ -553,10 +553,10 @@ const DatabaseDetail = () => {
 
   const multiMetricChartData = useMemo(() => ([
     { key: 'active_connections', label: '活跃会话', color: CHART_COLORS.active_connections, yAxisIndex: 1 },
-    { key: 'qps', label: 'QPS', color: CHART_COLORS.qps, yAxisIndex: 0 },
-    { key: 'tps', label: 'TPS', color: CHART_COLORS.tps, yAxisIndex: 0 },
+    { key: 'qps', label: dbType === 'oracle' ? 'SQL 执行次数/秒' : 'QPS', color: CHART_COLORS.qps, yAxisIndex: 0 },
+    { key: 'tps', label: dbType === 'oracle' ? '事务/秒' : 'TPS', color: CHART_COLORS.tps, yAxisIndex: 0 },
     { key: 'buffer_hit_ratio', label: '缓冲命中率%', color: CHART_COLORS.buffer_hit_ratio, yAxisIndex: 0 },
-  ]), []);
+  ]), [dbType]);
 
   if (loading && !statusData) {
     return (

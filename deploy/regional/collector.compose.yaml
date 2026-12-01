@@ -1,0 +1,37 @@
+services:
+  collector:
+    image: "${REGIONAL_IMAGE:?}"
+    restart: unless-stopped
+    env_file:
+      - "${REGIONAL_CONFIG_FILE:?}"
+    environment:
+      DJANGO_ENV: development
+      DJANGO_DEBUG: "False"
+      TARGET_DB_TLS_REQUIRED: "True"
+      ES_ENABLED: "False"
+      USE_REDIS_CACHE: "False"
+    command:
+      - python
+      - manage.py
+      - start_regional_collector
+      - --collector
+      - "${REGIONAL_COLLECTOR_NAME:?}"
+      - --url
+      - "${REGIONAL_COLLECTOR_URL:?}"
+      - --ca
+      - /run/regional-tls/server-ca.crt
+      - --cert
+      - /run/regional-tls/client.crt
+      - --key
+      - /run/regional-tls/client.key
+      - --token-file
+      - /run/regional-tls/token
+      - --outbox
+      - /app/logs/regional.sqlite3
+    volumes:
+      - "${REGIONAL_COLLECTOR_TLS_DIR:?}:/run/regional-tls:ro"
+      - spool:/app/logs
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  spool:

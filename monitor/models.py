@@ -106,6 +106,11 @@ class DatabaseConfig(models.Model):
     collect_interval_sec = models.IntegerField(default=60, verbose_name="指标采集周期(秒)", help_text="默认60秒 (支持10s-3600s)")
     # 数据库参数与指标配置模板标识
     template_name = models.CharField(max_length=64, blank=True, default='', verbose_name="配置模板名称", help_text="如 standard_oracle / high_frequency_mysql")
+    regional_collector = models.CharField(max_length=64, blank=True, default='', db_index=True,
+        db_comment='区域采集器标识，留空使用中心采集')
+    regional_epoch = models.UUIDField(null=True, blank=True, editable=False,
+        db_comment='当前区域采集分配批次，重新分配时轮换')
+
 
     # 创建时间
     create_time = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
@@ -126,6 +131,24 @@ class DatabaseConfig(models.Model):
     class Meta:
         verbose_name = "数据库配置"
         verbose_name_plural = "数据库配置列表"
+
+class RegionalSample(models.Model):
+    config = models.ForeignKey(DatabaseConfig, on_delete=models.CASCADE, db_comment='纳管数据库实例编号')
+    sample_id = models.UUIDField(primary_key=True, db_comment='采样时生成的唯一编号，重复投递复用此编号')
+    epoch = models.UUIDField(db_comment='采样时生效的区域分配批次')
+    collector = models.CharField(max_length=64, db_comment='提交样本的区域采集器标识')
+    kind = models.CharField(max_length=8, db_comment='采样种类，metrics 或 ash')
+    observed_at = models.DateTimeField(db_comment='区域节点采样时间')
+    received_at = models.DateTimeField(auto_now_add=True, db_comment='中心确认持久化时间')
+    applied_at = models.DateTimeField(null=True, db_comment='中心完成处理时间')
+    payload = models.JSONField(db_comment='经过数据最小化后的待处理样本，处理后清空')
+
+    class Meta:
+        db_table_comment = '区域采集样本收据与待处理数据'
+        constraints = [models.UniqueConstraint(
+            fields=['config', 'epoch', 'kind', 'observed_at'], name='regional_sample_timestamp_unique')]
+        indexes = [models.Index(fields=['config', 'applied_at', 'observed_at'], name='regional_sample_pending_idx')]
+
 
 class MonitorLog(models.Model):
     # 关联到具体的数据库配置 (外键)
