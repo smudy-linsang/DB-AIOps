@@ -1,12 +1,13 @@
 # DB-AIOps v3.0.1 系统数据字典
 
-以 v3.0.1 应用结构为基准，类型、可空性、数据库约束和索引来自 PostgreSQL 物理目录。字段说明来自冻结的中文注释目录。模拟器使用对应方言 DDL。
+以 v3.0.1 混合采集维护基线 `754d553` 为准。PostgreSQL 物理类型、可空性、约束和索引依据应用到 `0039_regional_collection` 后的目录。`0038` 安装原有对象注释，`0039` 随区域采集表和字段写入新增中文注释。模拟器采用各自方言的建表定义。
 
 | 存储域 | 对象 | 字段 | 说明 |
 | --- | ---: | ---: | --- |
 | 平台元数据库 | 99 | 901 | 业务、隐式多对多、Django 框架和迁移记录 |
 | 时序库 | 7 | 81 | 四个采样超表与三个连续聚合 |
 | 可选银行业务模拟器 | 6 | 50 | 独立测试目标内的六张模拟表 |
+| 可选区域采集器本地 SQLite | 2 | 4 | 每个区域采集器持久卷的两张内部表 |
 
 ## 阅读约定
 
@@ -16,6 +17,39 @@
 - AuditLog 的原实例编号用于注销后追溯。报表的空实例历史条目在网页上隔离。密码、令牌、审计详情、历史 SQL 样本及报表正文需要按适用规则保护。
 - Django、PostgreSQL 和 TimescaleDB 维护各自的序列、系统目录及分块内部表。本字典登记平台负责的对象、Django 应用框架表及公开连续聚合。纳管数据库的原业务表由其所有者维护。
 - Redis 保存共享认证、限流、缓存和事件队列。Elasticsearch 用于可选索引。两者的逻辑数据见系统架构说明书。
+
+## 区域采集与指标口径
+
+| 数据项 | 读写约定 |
+| --- | --- |
+| `monitor_databaseconfig.regional_collector` 与 `regional_epoch` | 中心功能开关开启后，空采集器标识表示中心直连。区域实例记录采集器标识和分配批次 UUID。重新分配到不同采集器会轮换批次，回切中心时采集器标识设为空字符串，批次设为 NULL。 |
+| `monitor_regionalsample.sample_id` | 采集器落盘时生成的 UUID，重试复用该值。中心还对 `(config_id, epoch, kind, observed_at)` 做唯一约束。 |
+| `monitor_regionalsample.kind` | `metrics` 表示带 `UP` 或 `DOWN` 状态和指标对象的观测。`ash` 表示会话样本数组，空数组代表区域采样成功但本次未取得活动会话。 |
+| `monitor_regionalsample.observed_at` | 区域观测时刻，写入时序快照和指标的 `time`，以及区域指标对应的 `monitor_monitorlog.create_time`。时间戳含时区，查询按同一时区和时间窗对照。 |
+| `monitor_regionalsample.received_at` | 中心持久化收据的时间。`received_at - observed_at` 可用于估算上传延迟，包含节点时钟差。 |
+| `monitor_regionalsample.applied_at` | 中心处理完成时间。空值表示待处理。已失效分配的收据也会完成清理，因此是否写入实测数据需对照当前批次及快照。`applied_at - received_at` 可用于观察中心排队与写入耗时。 |
+| `monitor_regionalsample.payload` | 待处理的最小化观测 JSON，处理后置为 `{}`。已完成收据在两日后分批清理。 |
+| 在线处理窗口 | 按观测时间计算，窗口为 30 秒与三倍对应采样周期的较大值。指标周期取实例配置，ASH 取中心 `ASH_INTERVAL_SEC`。已被同批次同类更新样本超越的收据也只补写历史。 |
+| `ash_empty_snapshot` | 区域会话采样成功且返回空数组时在 `metric_point` 写入值为 0 的标记，便于区分空会话与采样缺失。 |
+
+Oracle 速率保存在 `metric_point.metric_key` 及采集快照 JSON 中。原始基线位于观测对象的 `oracle_counters`，包括 Oracle 取样时间和计数作用域。作用域为数据库 DBID、实例编号、容器标识和实例启动时间。分母是相邻两次有效 Oracle 采样的实际秒差，超过三倍实例指标周期时不计算。初次采样、重启或路由切换后需要重新建立基线。计数缺失或倒退时对应速率缺样，计数不变时可以得到真实零值。
+
+| 指标键 | Oracle 短窗口径 | 单位 |
+| --- | --- | --- |
+| `qps` | `execute count` 增量除以实际秒差。维护版本上线前的历史点来自旧口径，跨上线窗口比较时按变更点划分。 | SQL 执行次数/秒 |
+| `oracle_user_calls_per_sec` | `user calls` 增量除以实际秒差。 | 用户调用次数/秒 |
+| `tps` | `user commits` 与 `user rollbacks` 的增量之和除以实际秒差。 | 提交及回滚次数/秒 |
+
+### 区域采集器本地 SQLite
+
+数据库位于采集容器的 `/app/logs/regional.sqlite3`，使用 WAL，独立于平台元数据库。综表中的 SQLite 表和字段从程序定义核对。
+
+| 表 | 字段 | 类型与约束 | 中文说明 |
+| --- | --- | --- | --- |
+| `outbox` | `id` | INTEGER PRIMARY KEY | 本地队列顺序编号，用于按序发送与确认删除。 |
+| `outbox` | `body` | TEXT NOT NULL | 已最小化的采样信封 JSON，包含样本 UUID、实例编号、分配批次、种类、观测时间及观测数据。 |
+| `assignments` | `id` | INTEGER PRIMARY KEY，CHECK(id=1) | 固定单行的分配缓存编号。 |
+| `assignments` | `body` | TEXT NOT NULL | 分配 JSON，含缓存时刻 `fetched` 及当前授权实例列表 `items`。 |
 
 ## 平台元数据库
 
@@ -2934,9 +2968,13 @@ GBase/TDSQL 在模拟器中复用 MySQL 族 DDL。用于模拟账户和交易的
 | op_time | DATETIME NOT NULL | TIMESTAMP NOT NULL | TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL | 模拟操作发生时间 |
 | detail | TEXT | TEXT | CLOB | 模拟操作明细 |
 
-## 重新生成
+## 复核物理目录
+
+在已迁移并初始化时序库的参考环境，导出一份物理目录用于对照。将确认过的表、字段、约束和索引同步到本字典。采集协议、Oracle 指标口径及本地 SQLite 章节按对应维护提交单独复核。
 
 ```sh
 python manage.py schema_comments --check
-python manage.py export_data_dictionary --output docs/v3.0.1/DATA_DICTIONARY.md
+python manage.py export_data_dictionary --output "$CATALOG_EXPORT"
 ```
+
+`CATALOG_EXPORT` 指向临时导出文件。该命令用于对照平台元库、时序库和可选模拟器的物理定义。

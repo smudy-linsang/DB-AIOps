@@ -2,7 +2,7 @@
 
 ## 1. 目标、发布输入和实施选择
 
-v3.0.1 的代码基准为 Git 标签 `v3.0.1`。包含中文注释的交付提交应纳入构建；其迁移名称为 `0038_v301_chinese_schema_comments`，应用版本保持 3.0.1。记录实际构建提交、镜像摘要、数据库版本和变更单号。发布物包括后端镜像、前端镜像、HA 用 PostgreSQL/TimescaleDB 镜像、部署渲染脚本和数据库迁移。Compose 适用于开发及单宿主环境，生产多故障域优先采用 Kubernetes HA。目标库实例通过平台 UI 操作，凭据仅进入受控存储或纳管页面。
+应用版本为 v3.0.1，原发布快照由 Git 标签 `v3.0.1` 标识。本手册覆盖混合采集维护基线 `754d553`。构建时记录实际提交，确认后端镜像包含 `0038_v301_chinese_schema_comments` 和 `0039_regional_collection`。记录实际构建提交、镜像摘要、数据库版本和变更单号。发布物包括后端镜像、前端镜像、HA 用 PostgreSQL/TimescaleDB 镜像、部署渲染脚本和数据库迁移。Compose 适用于开发及单宿主环境，生产多故障域优先采用 Kubernetes HA。实例通过平台纳管页面录入。中心配置和区域节点的只读凭据分别由受控入口提供。
 
 | 项目 | 核对内容 |
 | --- | --- |
@@ -22,6 +22,7 @@ v3.0.1 的代码基准为 Git 标签 `v3.0.1`。包含中文注释的交付提�
 | 时序 | `TIMESCALEDB_ENABLED`、`TIMESCALEDB_HOST/PORT/NAME/USER/PASSWORD`、`TIMESCALEDB_POOL_MAX`。独立实例部署时分别验证元库和时序库。 |
 | Redis | `USE_REDIS_CACHE`、`REDIS_URL` 用于单机。HA 使用 `REDIS_SENTINELS`、`REDIS_SENTINEL_SERVICE`、`REDIS_PASSWORD` 与 `REDIS_SENTINEL_PASSWORD`。 |
 | 调度 | `MONITOR_SHARD_COUNT`、`MONITOR_DISPATCH_INTERVAL_SEC`、`COLLECT_WORKERS`、`SENTINEL_WORKERS`、探活及 ASH 周期。确认每个分片的两个副本，主备共享同一参数。 |
+| 区域采集 | 中心的 `REGIONAL_COLLECTION_ENABLED` 默认关闭。启用时提供 `REGIONAL_GATEWAY_TOKEN_SHA256`、`REGIONAL_COLLECTOR_TOKEN_HASHES`，并同步中心、哨兵及实际启用的 Celery 进程。区域节点配置本地只读目标及 TLS，详见第 6 节。 |
 | 目标库 | `TARGET_DB_CA_FILE` 配置行内 CA。生产强制 TLS。写处置凭据用 `TARGET_DB_OPERATOR_PROFILES` 绑定同目标的独立停用记录。达梦使用受控本地转发，见数据保护文档。 |
 | 外发 | `LLM_ENABLED`、`LLM_ALLOWED_ENDPOINT_HOSTS`、`LLM_APPROVED_ROUTES`、`LLM_INTERNAL_ENDPOINT_HOSTS`、`NOTIFICATION_APPROVED_CHANNELS` 与 SMTP/Webhook 配置。按场景及接收方审批后启用。 |
 | 日志和检索 | `ES_ENABLED` / `ES_URL`、应用日志收集、独立审计及归档。HA 样例默认关闭 ES。 |
@@ -89,22 +90,64 @@ Web 容器启动执行迁移和时序初始化，再启动 Gunicorn。需要独�
 
 | 场景 | 操作步骤 |
 | --- | --- |
-| 已运行的 v3.0.1 升级注释 | 记录备份与当前迁移状态。用对象所有者角色执行 `python manage.py migrate --noinput`。现有时序库执行 `python manage.py schema_comments --scope timeseries`，无需删表或重建超表。以 `--check` 核对。 |
+| 已运行的 v3.0.1 升级 | 记录镜像、备份和迁移状态。以对象所有者角色运行 `python manage.py migrate --noinput` 至 `0039`。如已有时序库缺注释，可执行 `python manage.py schema_comments --scope timeseries` 补齐。随后运行 `python manage.py schema_comments --check`。 |
 | 注释启动失败 | 检查锁等待、对象所有者、实际迁移状态及 TimescaleDB 支持的扩展版本。平台迁移有事务，执行失败先核实 `showmigrations`，修复依赖后重跑。对时序库重试注释命令是幂等的。 |
 | 镜像滚动 | 保持分片数、Secret 与数据库端点稳定。先一次性迁移，再滚动 Web 和 worker，验证租约、实际采样、积压及访问审计。 |
 | 扩缩分片 | 准备新分片分布和连接预算，暂停旧组，等待旧租约无持有者，再为新组一致配置分片数。用各分片的最近成功覆盖校验接管。 |
-| 回退 | 回退到已验镜像和部署定义。先确认兼容的数据库结构和不可逆的数据影响；中文注释保留。时序结构升级或数据恢复按批准的恢复点实施。 |
+| 回退 | 在已确认直达的实例上逐库回切中心，确认连续采样恢复后再关闭区域开关。保留区域持久卷与取证记录。回退中心镜像前，评估迁移与数据兼容性，按批准的恢复点执行。 |
 | 备份与恢复 | 记录 PG/TS 扩展版本、备份或 WAL 归档方式、Redis AOF 与必要的部署 Secret 引用。隔离恢复后校验角色、实例数、报表、审计、时序查询和数据库 TLS。 |
 
 升级可选的银行模拟器时，先确认纳管指向独立模拟环境。启动初始化会为现有模拟表补写中文注释。MySQL 族的字段注释需要重述实际字段定义，可能取得 DDL 锁，安排在模拟工作负载暂停的窗口。核对模拟库自己的目录后再恢复压测。
 
 Kubernetes 元库和时序库通常共享一个数据库，备份要记录范围与顺序。时序数据规模大时优先采用已验证的物理备份、WAL 归档和恢复机制。清除数据库卷、执行 `--drop`、重新创建时序表只适用于经批准的数据销毁或临时环境。
 
-已获批的同网段区域采集由维护迁移 0039 支持。启用、证书部署和实例回切见 [混合采集与验收](../HYBRID_COLLECTION_DESIGN.md)。
+## 6. 区域采集部署与回切
 
-## 6. 上线核对
+### 部署前核对
 
-1. 入口 HTTPS、静态资源、`/livez`、`/readyz`、`/healthcheck/` 均符合预期，页面显示 3.0.1。核对七个时序对象及平台 98 个对象的注释检查输出。
+1. 中心已完成 `0039`，平台和时序库可用，中心采集分片持租正常。只对完成网络、目标库证书和只读权限确认的实例启用区域采集。
+2. 在区域节点到目标库之间开放数据库端口，在区域节点到中心专用入口之间开放 HTTPS。网关到中心 Web 使用受信私网链路。将网关来源纳入可信代理配置，由网关覆盖转发头。中心 Web 使用非调试安全设置，识别网关转发的 HTTPS 请求。普通前端的 `/api/v1/regional-collection/` 路径应返回 404。
+3. 为网关和每个区域采集器分别签发证书和分配随机令牌。中心保留网关令牌 SHA-256 摘要，以及以采集器标识为键的令牌摘要 JSON 对象。分开配置网关持有的原始令牌、采集器只读挂载的令牌文件和各自的私钥。令牌、私钥和目标库配置由受控分发渠道交付。
+4. 通过部署定义把中心区域采集环境变量传给 Web、Collector、Sentinel 和已启用的 Celery 进程。Compose 使用服务环境覆盖，Kubernetes 用容器 `env` 或受控的 `secretKeyRef`。现有主编排文件和 HA 渲染器需要这些部署覆盖，单独填写 Compose 插值文件不会将参数自动传入中心容器。中心和区域节点的 `ASH_INTERVAL_SEC` 采用同一配置并核对时钟同步。
+
+| 配置位置 | 参数与文件 |
+| --- | --- |
+| 中心应用 | `REGIONAL_COLLECTION_ENABLED=True`、`REGIONAL_GATEWAY_TOKEN_SHA256`、`REGIONAL_COLLECTOR_TOKEN_HASHES`。分配命令在带同一配置的管理容器内执行。 |
+| 专用网关 | `REGIONAL_UPSTREAM` 为私网 Web 地址及端口，`REGIONAL_UPSTREAM_HOST` 为 Web 已允许的 Host。设置 `REGIONAL_RECEIVER_NETWORK`、`REGIONAL_GATEWAY_BIND` 和 `REGIONAL_GATEWAY_TLS_DIR`，外部端口默认 8443。TLS 目录需包含 `server.crt`、`server.key` 和 `client-ca.crt`，网关环境持有 `REGIONAL_GATEWAY_TOKEN`。 |
+| 区域采集容器 | `REGIONAL_IMAGE` 使用对应维护镜像。配置 `REGIONAL_COLLECTOR_NAME`、`REGIONAL_COLLECTOR_URL`、`REGIONAL_CONFIG_FILE`、`REGIONAL_COLLECTOR_TLS_DIR`。URL 为 `https://<网关地址>:8443/api/v1/regional-collection/samples/`，端口按发布配置。TLS 目录包含 `server-ca.crt`、`client.crt`、`client.key` 和 `token`。 |
+| 区域节点配置文件 | 区域的受保护 `.env` 由 `REGIONAL_CONFIG_FILE` 指向。`REGIONAL_TARGETS` 为以中心实例编号字符串为键的 JSON 对象，条目字段是 `host`、`port`、`username`、`password` 和适用的 `service_name`。生产配方要求目标库 TLS，`TARGET_DB_CA_FILE` 指向已挂载的 CA。 |
+| 区域队列 | `/app/logs/regional.sqlite3` 位于持久卷，须由运行用户读写。每个采集器身份和卷只运行一个活动进程。`REGIONAL_OUTBOX_MAX_ROWS` 默认 20,000，允许 100 至 100,000，按离线时长、采样量和可用磁盘选取。 |
+
+单机环境为区域网关准备一条可发布获批私网端口的接入网络，并让中心 Web 或受控上游服务在该网络可达。默认 Compose 的 `backend` 是内部网络，给网关单独使用它时要先验证区域节点到发布端口的实际连通。可通过 Compose 覆盖给 Web 增加受控网关网络，同时维持 Web 到元库与 Redis 的原后端网络。挂载的证书、密钥及令牌应由对应的非根进程按需读取。
+
+### 启动、验证与回切
+
+先上线并验证中心维护镜像，再在各自部署节点校验 Compose。`GATEWAY_ENV`、`COLLECTOR_ENV` 指受控的 Compose 插值文件。
+
+```sh
+docker compose --env-file "$GATEWAY_ENV" -f deploy/regional/gateway.compose.yaml config --quiet
+docker compose --env-file "$GATEWAY_ENV" -f deploy/regional/gateway.compose.yaml up -d
+docker compose --env-file "$COLLECTOR_ENV" -f deploy/regional/collector.compose.yaml config --quiet
+docker compose --env-file "$COLLECTOR_ENV" -f deploy/regional/collector.compose.yaml up -d
+```
+
+在中心管理容器内执行分配。`INSTANCE_ID` 为纳管实例编号，`COLLECTOR_NAME` 为已配置的采集器标识。
+
+```sh
+python manage.py assign_regional_collector "$INSTANCE_ID" --collector "$COLLECTOR_NAME"
+```
+
+核对当前分配批次、同批次的指标及会话收据、收据应用时间和页面「最后成功」。在隔离测试中关闭上报链路，确认持久卷保留待发数据，再恢复链路验证补传与去重。链路中断后可按缓存分配采样，缓存最长 24 小时，超过 24 小时的观测会被中心拒收。验收参考 [混合采集与验收](../HYBRID_COLLECTION_DESIGN.md#本轮隔离验收)。
+
+只有中心已获授权且可直接访问目标库时才执行回切，回切后以新的中心成功样本确认恢复。中心将拒绝旧区域批次，尚未发送的旧批次样本不会继续补入。切换窗口内记录断点和待发量。有条件时先等待现有队列应用完成，再执行计划性回切。
+
+```sh
+python manage.py assign_regional_collector "$INSTANCE_ID" --central
+```
+
+## 7. 上线核对
+
+1. 入口 HTTPS、静态资源、`/livez`、`/readyz`、`/healthcheck/` 均符合预期，页面显示 3.0.1。在维护基线核对时序库 7 个对象、81 个字段，以及平台元库 99 个对象、901 个字段的注释检查输出。
 2. 用实名测试角色浏览实例、筛选告警并打开详情。纳管一个批准的隔离实例，等待至少一个实际采集周期，核对最近成功时间和指标数据。
 3. 在测试域演练 Web 副本、采集进程和数据存储切换。验证租约接管、Redis 待处理消息恢复、审计归档、受控处置和连续达标佐证。
 4. 建立运行交接，记录镜像摘要、升级窗口、监控视图、值班联系、留存归档位置及下一次演练日期。有关失败检查见 [运维排障手册](OPERATIONS.md)。
