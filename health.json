@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
-  "observed_at": "2026-12-26T12:23:43.264189+00:00",
+  "observed_at": "2026-12-26T17:13:53.226258+00:00",
   "repository": "smudy-linsang/DB-AIOps",
-  "run_id": "51947165404",
-  "run_url": "https://github.com/smudy-linsang/DB-AIOps/actions/runs/51947165404",
-  "phase": "final",
-  "reason": "COMPLETED",
+  "run_id": "51980856568",
+  "run_url": "https://github.com/smudy-linsang/DB-AIOps/actions/runs/51980856568",
+  "phase": "preflight",
+  "reason": "RUNNING",
   "stages": {
     "tests": "success",
     "scan": "success",
     "authorization": "success",
-    "install": "success",
-    "sandbox": "success",
-    "coordinator": "success"
+    "install": "pending",
+    "sandbox": "pending",
+    "coordinator": "pending"
   },
   "missing_owner_secret_names": [],
-  "source_sha": "708dbdb7c1beacd4a3d38ca472be6d338cdb4926"
+  "source_sha": "feea6c8fcaf75f6802feac9508cc655141469a8b"
 }
